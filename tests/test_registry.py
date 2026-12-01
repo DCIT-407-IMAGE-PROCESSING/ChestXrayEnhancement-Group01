@@ -1,5 +1,5 @@
 
-from cxr.registry import (
+from lib.registry import (
     METHODS,
     REF_METRICS,
     NOREF_METRICS,
