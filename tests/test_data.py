@@ -1,5 +1,5 @@
 
-from cxr.data import get_dataset, dataset_summary
+from lib.data import get_dataset, dataset_summary
 
 # Load the dataset using our configuration file
 images = get_dataset()
