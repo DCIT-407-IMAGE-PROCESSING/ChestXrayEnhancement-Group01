@@ -1,0 +1,10 @@
+Images: 50
+Gamma: 1.0 (highest mean entropy)
+CLAHE clip limit: 8 (highest mean entropy; tile grid fixed at 8x8)
+CLAHE tile grid: 3x3 (highest mean entropy; clip limit fixed at 2)
+Metric: mean 8-bit grayscale histogram entropy in bits per pixel.
+The red plot line is the fraction of pixels at or near the intensity limits (<=2 or >=253); it is an artifact warning, not a quality score.
+Entropy is an information/contrast proxy, not a validated clinical image-quality metric. Review the selected images before adopting them.
+gamma peak: entropy=7.257503, near-limit fraction=0.159247
+clip_limit peak: entropy=7.376927, near-limit fraction=0.008635
+tile_grid peak: entropy=7.372988, near-limit fraction=0.051338
