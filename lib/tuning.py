@@ -152,7 +152,14 @@ def sweep(
         row: dict[str, Any] = {param: value}
         for name, total in score_totals.items():
             row[name] = total / count
-        row["mean_score"] = row.get("score", row.get("psnr", next(iter(row.values()), 0.0)))
+        if "score" in row:
+            score_name = "score"
+        elif "psnr" in row:
+            score_name = "psnr"
+        else:
+            score_name = next(iter(score_totals), None)
+        if score_name is not None:
+            row["mean_score"] = row[score_name]
         rows.append(row)
 
     try:
