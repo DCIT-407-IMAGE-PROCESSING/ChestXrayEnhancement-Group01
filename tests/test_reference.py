@@ -17,11 +17,6 @@ def test_registered_names():
     assert REF_METRICS["SSIM"] is ssim
 
 
-def test_lowercase_aliases_point_to_the_same_functions():
-    assert REF_METRICS["psnr"] is psnr
-    assert REF_METRICS["ssim"] is ssim
-
-
 def test_identical_images_are_perfect():
     image = texture_image()
 

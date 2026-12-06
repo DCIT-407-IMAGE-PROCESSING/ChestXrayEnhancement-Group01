@@ -69,12 +69,12 @@ def test_flat_image_stays_flat():
     assert np.unique(result).size == 1
 
 
-def test_colour_image_keeps_its_shape():
+def test_colour_image_is_converted_to_grayscale():
     base = detail_image()
     colour = np.dstack([base, base[::-1, :], base[:, ::-1]])
     result = clahe(colour)
 
-    assert result.shape == colour.shape
+    assert result.shape == base.shape
     assert result.dtype == np.uint8
 
 

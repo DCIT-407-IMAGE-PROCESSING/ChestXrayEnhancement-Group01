@@ -52,10 +52,7 @@ def _check_tile_grid(tile_grid) -> tuple[int, int]:
     return grid
 
 
-def _to_uint8(array: np.ndarray) -> np.ndarray:
-    if array.dtype == np.uint8:
-        return array
-
+def _rescale_uint8(array: np.ndarray) -> np.ndarray:
     data = np.nan_to_num(np.asarray(array, dtype=np.float32))
     minimum = float(data.min())
     maximum = float(data.max())
@@ -65,20 +62,25 @@ def _to_uint8(array: np.ndarray) -> np.ndarray:
     return np.clip(data, 0.0, 255.0).astype(np.uint8)
 
 
-def _enhance_plane(plane: np.ndarray, clip_limit: float, grid: tuple[int, int]) -> np.ndarray:
-    return cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=grid).apply(plane)
+def _to_uint8_gray(array: np.ndarray) -> np.ndarray:
+    array = np.asarray(array)
+    if array.ndim == 3 and array.shape[2] == 1:
+        array = array[:, :, 0]
+    if array.ndim not in (2, 3):
+        raise ValueError(f"unsupported image shape {array.shape}")
 
+    if array.dtype != np.uint8:
+        array = _rescale_uint8(array)
 
-def _enhance_bgr(bgr: np.ndarray, clip_limit: float, grid: tuple[int, int]) -> np.ndarray:
-    lightness, a_channel, b_channel = cv2.split(cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB))
-    lightness = _enhance_plane(lightness, clip_limit, grid)
-    merged = cv2.merge((lightness, a_channel, b_channel))
-    return cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
+    if array.ndim == 2:
+        return array
 
-
-def _enhance_bgra(bgra: np.ndarray, clip_limit: float, grid: tuple[int, int]) -> np.ndarray:
-    bgr = _enhance_bgr(bgra[:, :, :3], clip_limit, grid)
-    return np.concatenate((bgr, bgra[:, :, 3:4]), axis=2)
+    channels = array.shape[2]
+    if channels == 3:
+        return cv2.cvtColor(array, cv2.COLOR_BGR2GRAY)
+    if channels == 4:
+        return cv2.cvtColor(array, cv2.COLOR_BGRA2GRAY)
+    raise ValueError(f"unsupported number of channels: {channels}")
 
 
 @register_method("clahe")
@@ -87,14 +89,13 @@ def clahe(
     clip_limit: float = DEFAULT_CLIP_LIMIT,
     tile_grid: tuple[int, int] | int = DEFAULT_TILE_GRID,
 ) -> np.ndarray:
-    """Apply CLAHE to an image and return a uint8 array of the same shape.
+    """Enhance a chest X-ray with CLAHE.
 
     Parameters
     ----------
     img:
-        Grayscale chest X-ray (2-D).  ``(H, W, 1)`` input is squeezed; BGR and
-        BGRA input is enhanced through its lightness channel.  Non-uint8 input
-        is min-max rescaled to 0-255 first.
+        Grayscale image.  Non-uint8 input is min-max rescaled to 0-255, colour
+        input is converted to grayscale first.
     clip_limit:
         Histogram clipping threshold.  ``1`` is gentle, ``8`` is aggressive,
         ``0`` disables clipping.
@@ -104,7 +105,7 @@ def clahe(
     Returns
     -------
     numpy.ndarray
-        ``uint8`` image with the same shape as ``img``.
+        ``uint8`` image with the same shape as a 2-D input.
 
     Raises
     ------
@@ -120,22 +121,7 @@ def clahe(
     array = np.asarray(img)
     if array.size == 0:
         raise ValueError("image is empty")
-    if array.ndim == 3 and array.shape[2] == 1:
-        array = array[:, :, 0]
-    if array.ndim not in (2, 3):
-        raise ValueError(f"unsupported image shape {array.shape}")
 
-    array = _to_uint8(array)
-
-    if array.ndim == 2:
-        return _enhance_plane(array, clip_limit, grid)
-
-    channels = array.shape[2]
-    if channels == 3:
-        return _enhance_bgr(array, clip_limit, grid)
-    if channels == 4:
-        return _enhance_bgra(array, clip_limit, grid)
-    raise ValueError(f"unsupported number of channels: {channels}")
-
-
-apply = clahe
+    plane = _to_uint8_gray(array)
+    equalizer = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=grid)
+    return equalizer.apply(plane)
