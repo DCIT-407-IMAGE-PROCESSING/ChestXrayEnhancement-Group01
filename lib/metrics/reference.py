@@ -1,14 +1,3 @@
-"""Full-reference image quality metrics: PSNR and SSIM.
-
-Both scores follow the agreed contract ``f(enhanced, reference) -> number`` and
-are registered in ``lib.registry.REF_METRICS`` as ``"PSNR"`` and ``"SSIM"``.
-
-SSIM uses scikit-image's ``structural_similarity`` with ``data_range=255``.
-If scikit-image is not installed, an equivalent implementation (11x11 Gaussian
-window, sigma 1.5, k1=0.01, k2=0.03) is used instead so the benchmark still
-runs.
-"""
-
 from __future__ import annotations
 
 from numbers import Real
@@ -17,13 +6,6 @@ import cv2
 import numpy as np
 
 from ..registry import register_ref_metric
-
-try:
-    from skimage.metrics import structural_similarity as _skimage_ssim
-except ImportError:
-    _skimage_ssim = None
-
-SSIM_BACKEND = "skimage" if _skimage_ssim is not None else "builtin"
 
 IDENTICAL_PSNR = 100.0
 DEFAULT_DATA_RANGE = 255.0
@@ -39,7 +21,6 @@ __all__ = [
     "evaluate",
     "IDENTICAL_PSNR",
     "DEFAULT_DATA_RANGE",
-    "SSIM_BACKEND",
 ]
 
 
@@ -66,19 +47,12 @@ def _check_data_range(data_range: Real) -> float:
 
 
 def mse(enhanced, reference) -> float:
-    """Mean squared error between two images of the same shape."""
     enhanced_array, reference_array = _as_pair(enhanced, reference)
     return float(np.mean((enhanced_array - reference_array) ** 2))
 
 
 @register_ref_metric("PSNR")
 def psnr(enhanced, reference, data_range: Real = DEFAULT_DATA_RANGE) -> float:
-    """Peak signal-to-noise ratio in decibels, higher is better.
-
-    Computed as ``10 * log10(data_range**2 / mse)``.  Identical images return
-    :data:`IDENTICAL_PSNR` (100.0) instead of infinity, and every score is
-    capped there so a perfect match is always the best possible value.
-    """
     peak = _check_data_range(data_range)
     error = mse(enhanced, reference)
     if error == 0.0:
@@ -146,32 +120,21 @@ def _builtin_ssim(
         )
 
     window = _gaussian_window(win_size, SSIM_SIGMA)
-    scores = [_window_ssim(reference, enhanced, window, data_range) for reference, enhanced in pairs]
+    scores = [
+        _window_ssim(reference, enhanced, window, data_range)
+        for reference, enhanced in pairs
+    ]
     return float(np.clip(np.mean(scores), -1.0, 1.0))
 
 
 @register_ref_metric("SSIM")
 def ssim(enhanced, reference, data_range: Real = DEFAULT_DATA_RANGE) -> float:
-    """Structural similarity index, higher is better, 1.0 means identical.
-
-    Uses scikit-image's implementation with ``data_range=255`` when available,
-    otherwise a built-in Wang et al. implementation.
-    """
     peak = _check_data_range(data_range)
     enhanced_array, reference_array = _as_pair(enhanced, reference)
-
-    if _skimage_ssim is not None:
-        options = {"data_range": peak}
-        if reference_array.ndim == 3:
-            options["channel_axis"] = -1
-        score = _skimage_ssim(reference_array, enhanced_array, **options)
-        return float(np.clip(score, -1.0, 1.0))
-
     return _builtin_ssim(enhanced_array, reference_array, peak, SSIM_WINDOW)
 
 
 def evaluate(enhanced, reference) -> dict[str, float]:
-    """Return both reference scores for one image pair."""
     return {
         "PSNR": psnr(enhanced, reference),
         "SSIM": ssim(enhanced, reference),

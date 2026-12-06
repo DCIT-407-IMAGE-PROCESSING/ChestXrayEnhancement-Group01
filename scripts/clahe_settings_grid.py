@@ -1,5 +1,3 @@
-"""Build the CLAHE settings grid on one chest X-ray and export the numbers."""
-
 from __future__ import annotations
 
 import argparse
@@ -20,7 +18,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from lib.methods.clahe import TUNABLE, clahe
-from lib.metrics.reference import psnr, ssim
 
 DEFAULT_CLIP_LIMITS = (1.0, 2.0, 4.0, 8.0)
 DEFAULT_TILE_GRIDS = ((2, 2), (4, 4), (8, 8), (16, 16))
@@ -54,42 +51,19 @@ def _find_image(explicit: Path | None) -> tuple[np.ndarray, str]:
             raise FileNotFoundError(f"could not read image: {explicit}")
         return image, explicit.name
 
-    for folder in (PROJECT_ROOT / "data" / "images", PROJECT_ROOT / "data" / "demo"):
-        if not folder.is_dir():
-            continue
+    folder = PROJECT_ROOT / "data" / "images"
+    candidates = []
+    if folder.is_dir():
         candidates = sorted(
             path for path in folder.iterdir() if path.suffix.lower() in IMAGE_SUFFIXES
         )
-        if candidates:
-            image = cv2.imread(str(candidates[0]), cv2.IMREAD_GRAYSCALE)
-            if image is not None:
-                return image, candidates[0].name
+    if not candidates:
+        raise FileNotFoundError(f"no images in {folder}; add the dataset or pass --image")
 
-    try:
-        from skimage import data
-
-        return np.asarray(data.chest(), dtype=np.uint8), "skimage.data.chest"
-    except Exception:
-        return _synthetic_xray(), "synthetic phantom"
-
-
-def _synthetic_xray(side: int = 512) -> np.ndarray:
-    rng = np.random.default_rng(0)
-    rows = np.linspace(0.0, 1.0, side)[:, None]
-    columns = np.linspace(0.0, 1.0, side)[None, :]
-    image = 40.0 + 90.0 * (1.0 - rows) + 25.0 * (1.0 - np.abs(columns - 0.5) * 2.0)
-    for center_x, center_y, radius_x, radius_y in (
-        (0.28, 0.50, 0.16, 0.30),
-        (0.72, 0.50, 0.16, 0.30),
-    ):
-        mask = ((columns - center_x) / radius_x) ** 2 + ((rows - center_y) / radius_y) ** 2 <= 1.0
-        image[mask] += 55.0
-    for rib in range(9):
-        curve = np.abs(rows - (0.15 + 0.08 * rib))
-        band = (curve < 0.012) & (columns > 0.14) & (columns < 0.86)
-        image[band] -= 35.0
-    image += rng.normal(0.0, 4.0, image.shape)
-    return np.clip(image, 0, 255).astype(np.uint8)
+    image = cv2.imread(str(candidates[0]), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        raise FileNotFoundError(f"could not read image: {candidates[0]}")
+    return image, candidates[0].name
 
 
 def _detail_crop(image: np.ndarray, size: int = CROP_SIZE) -> tuple[int, int, int, int]:
@@ -116,8 +90,6 @@ def _measure(original: np.ndarray, enhanced: np.ndarray) -> dict[str, float]:
         "sharpness": _sharpness(enhanced),
         "hf_noise": _hf_noise(enhanced),
         "clipped_fraction": _clipped_fraction(enhanced),
-        "psnr": float(psnr(enhanced, original)),
-        "ssim": float(ssim(enhanced, original)),
     }
 
 
@@ -225,14 +197,14 @@ def _write_csv(rows: list[dict], path: Path) -> None:
 def _print_table(rows: list[dict]) -> None:
     print(
         f"{'clip':>5} {'tiles':>6} {'mean':>7} {'std':>7} {'entropy':>8} "
-        f"{'sharp':>8} {'noise':>7} {'clip%':>6} {'PSNR':>7} {'SSIM':>7}"
+        f"{'sharp':>8} {'noise':>7} {'clip%':>6}"
     )
     for row in rows:
         tiles = row["tile_grid"]
         print(
             f"{row['clip_limit']:>5g} {tiles:>6} {row['mean']:>7.1f} {row['std']:>7.1f} "
             f"{row['entropy']:>8.3f} {row['sharpness']:>8.0f} {row['hf_noise']:>7.2f} "
-            f"{100 * row['clipped_fraction']:>6.1f} {row['psnr']:>7.2f} {row['ssim']:>7.4f}"
+            f"{100 * row['clipped_fraction']:>6.1f}"
         )
 
 
@@ -249,7 +221,9 @@ def _parse_tile_grids(raw: str) -> tuple[tuple[int, int], ...]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Build the CLAHE settings grid on one chest X-ray"
+    )
     parser.add_argument("--image", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "results")
     parser.add_argument("--size", type=int, default=512)

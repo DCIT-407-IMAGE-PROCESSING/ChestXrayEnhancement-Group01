@@ -1,5 +1,3 @@
-"""CLAHE - Contrast Limited Adaptive Histogram Equalization."""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -89,32 +87,6 @@ def clahe(
     clip_limit: float = DEFAULT_CLIP_LIMIT,
     tile_grid: tuple[int, int] | int = DEFAULT_TILE_GRID,
 ) -> np.ndarray:
-    """Enhance a chest X-ray with CLAHE.
-
-    Parameters
-    ----------
-    img:
-        Grayscale image.  Non-uint8 input is min-max rescaled to 0-255, colour
-        input is converted to grayscale first.
-    clip_limit:
-        Histogram clipping threshold.  ``1`` is gentle, ``8`` is aggressive,
-        ``0`` disables clipping.
-    tile_grid:
-        Tiles per image as ``(rows, cols)``, or one integer ``n`` for ``(n, n)``.
-
-    Returns
-    -------
-    numpy.ndarray
-        ``uint8`` image with the same shape as a 2-D input.
-
-    Raises
-    ------
-    TypeError
-        If ``clip_limit`` or ``tile_grid`` has the wrong type.
-    ValueError
-        If the image is empty, has an unsupported shape, or a setting is out
-        of range.
-    """
     clip_limit = _check_clip_limit(clip_limit)
     grid = _check_tile_grid(tile_grid)
 
