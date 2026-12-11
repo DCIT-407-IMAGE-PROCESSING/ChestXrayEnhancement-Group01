@@ -101,3 +101,17 @@ def test_invalid_tile_grid_raises(tile_grid):
 def test_empty_image_raises():
     with pytest.raises(ValueError):
         clahe(np.zeros((0, 0), dtype=np.uint8))
+
+
+def test_is_deterministic():
+    image = detail_image()
+
+    assert np.array_equal(clahe(image, 4.0, 16), clahe(image, 4.0, 16))
+
+
+def test_tile_grid_larger_than_image_does_not_crash():
+    small = detail_image()[:16, :16]
+    result = clahe(small, clip_limit=2.0, tile_grid=32)
+
+    assert result.shape == small.shape
+    assert result.dtype == np.uint8

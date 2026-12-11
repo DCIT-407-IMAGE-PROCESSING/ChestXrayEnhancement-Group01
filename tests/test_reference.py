@@ -90,3 +90,20 @@ def test_evaluate_returns_both_scores():
 
     assert set(scores) == {"PSNR", "SSIM"}
     assert scores["PSNR"] == IDENTICAL_PSNR
+
+
+def test_scores_are_symmetric():
+    first = texture_image()
+    second = np.clip(first.astype(np.int32) + 8, 0, 255).astype(np.uint8)
+
+    assert psnr(first, second) == pytest.approx(psnr(second, first))
+    assert ssim(first, second) == pytest.approx(ssim(second, first))
+
+
+def test_float_images_can_use_data_range_one():
+    image = texture_image().astype(np.float64) / 255.0
+    shifted = np.clip(image + 0.1, 0.0, 1.0)
+    expected = 10.0 * np.log10(1.0 / np.mean((image - shifted) ** 2))
+
+    assert ssim(image, image) == pytest.approx(1.0)
+    assert psnr(shifted, image, data_range=1.0) == pytest.approx(expected)
