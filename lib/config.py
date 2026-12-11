@@ -18,7 +18,7 @@ METHOD_CONFIGS = {
     "gamma": {
         "gamma": 1.5
     },
-    "histogram_equalization": {},
+    "hist_eq": {},
     "clahe": {
         "clip_limit": 2.0,
         "tile_grid_size": (8, 8)
