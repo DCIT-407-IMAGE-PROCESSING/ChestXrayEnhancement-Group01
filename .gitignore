@@ -1,0 +1,7 @@
+# Local dataset images
+data/images/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
