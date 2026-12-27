@@ -112,3 +112,48 @@ def add_haze(img, strength=0.5, level=200):
         raise ValueError(f"level must be between 0 and 255, got {level}")
     x = img.astype(np.float64)
     return _to_uint8((1.0 - strength) * x + strength * float(level))
+
+
+# Settings for each named damage. Chosen so each image is clearly damaged
+# but the anatomy is still there to recover.
+DEGRADATION_PRESETS = {
+    "low_contrast": {"factor": 0.4},                        # keep 40% of the contrast
+    "dark": {"gain": 0.35},                                 # 35% of the original brightness
+    "bright": {"gain": 0.4},                                # keep 40% of the distance to white
+    "hazy_noisy": {"strength": 0.5, "level": 200, "sigma": 8.0},
+}
+
+# The four agreed damage names, in a fixed order.
+KINDS = tuple(DEGRADATION_PRESETS)
+
+# Other names that mean the same damage.
+ALIASES = {"washed_out": "low_contrast"}
+
+
+def degrade(img, kind, seed=None):
+    """Apply one named damage to a clean image.
+
+    kind is one of: "low_contrast", "dark", "bright", "hazy_noisy"
+    ("washed_out" is accepted as another name for "low_contrast").
+    ``seed`` is only used by the noisy damage; defaults to ``config.SEED``.
+    """
+    img = _check(img)
+    name = ALIASES.get(kind, kind)
+    if name not in DEGRADATION_PRESETS:
+        raise ValueError(f"unknown degradation {kind!r}; choose from {list(KINDS)}")
+    p = DEGRADATION_PRESETS[name]
+
+    if name == "low_contrast":
+        return reduce_contrast(img, p["factor"])
+    if name == "dark":
+        return underexpose(img, p["gain"])
+    if name == "bright":
+        return overexpose(img, p["gain"])
+    # hazy_noisy: a grey veil first, then detector noise on top.
+    hazy = add_haze(img, p["strength"], p["level"])
+    return add_gaussian_noise(hazy, p["sigma"], seed)
+
+
+def degrade_all(img, seed=None):
+    """Return ``{kind: degraded image}`` for all four damages (handy for plots)."""
+    return {kind: degrade(img, kind, seed) for kind in KINDS}
