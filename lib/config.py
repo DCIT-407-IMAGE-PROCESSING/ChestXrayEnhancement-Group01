@@ -21,7 +21,12 @@ METHOD_CONFIGS = {
     "hist_eq": {},
     "clahe": {
         "clip_limit": 2.0,
-        "tile_grid_size": (8, 8)
+        "tile_grid": (8, 8)
+    },
+    "clahe_sharpen": {
+        "clip_limit": 2.0,
+        "tile_grid": (8, 8),
+        "amount": 1.0
     }
 }
 
