@@ -17,3 +17,38 @@ histogram entropy. The plots also show the fraction of pixels near intensity
 limits as an artifact warning. Entropy is only an information/contrast proxy,
 not a validated clinical quality measure; inspect the enhanced images before
 using the settings in `METHOD_CONFIGS`.
+
+## Benchmarking
+
+The benchmark functions in `lib.benchmark` return one row per image and
+enhancement method. Rows include the image identifier, method name, median
+`time_ms`, and one column for each registered score. Reference benchmarks
+degrade clean images before enhancement; no-reference benchmarks enhance the
+provided real images directly.
+
+```python
+from lib.benchmark import (
+    flat_table,
+    paired_test,
+    run_reference_benchmark,
+    summarize,
+    winner_counts,
+)
+
+scores = run_reference_benchmark(images, degradation="dark")
+print(flat_table(summarize(scores)).to_string(index=False))
+print(paired_test(scores, "PSNR", "clahe", "hist_eq"))
+print(winner_counts(scores, "PSNR"))
+```
+
+The summary reports each score's mean and sample standard deviation across
+images. This shows both typical performance and how much it varies by image;
+the spread is not a confidence interval. Enhancement time is measured over
+three repeats and reported as the median, which is less sensitive to an
+occasional scheduling or background-load spike than the mean. `paired_test`
+uses a two-sided Wilcoxon signed-rank test on images scored by both methods:
+its p-value is the probability, under the test's no-systematic-difference
+assumption, of seeing a difference at least this extreme. It is not the
+probability that the methods are truly equal. `winner_counts` uses lower-is-
+better ordering for error metrics and absolute brightness shift, higher-is-
+better for other metrics, and counts exact ties for each tied method.
