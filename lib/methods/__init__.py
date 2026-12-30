@@ -1,3 +1,3 @@
-from . import clahe, extra, hist_eq
+from . import clahe, extra, gamma, hist_eq
 
-__all__ = ["clahe", "extra", "hist_eq"]
+__all__ = ["clahe", "extra", "gamma", "hist_eq"]
