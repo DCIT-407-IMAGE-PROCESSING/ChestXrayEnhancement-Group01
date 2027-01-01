@@ -7,25 +7,27 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from .. import config
-from ..metrics.noreference import body_mask
 
 __all__ = ["plot_histogram_comparison", "plot_multi_histograms"]
 
 
-def _pixels(image: np.ndarray, mask: np.ndarray | None) -> np.ndarray:
+def _pixels(image: np.ndarray, exclude_black_border: bool) -> np.ndarray:
     arr = np.asarray(image)
-    return arr[mask] if mask is not None else arr.ravel()
+    if exclude_black_border:
+        fg = arr > 5
+        if fg.mean() >= 0.01:
+            return arr[fg]
+    return arr.ravel()
 
 
 def plot_histogram_comparison(
     original: np.ndarray,
     enhanced: np.ndarray,
     method_name: str = "Enhanced",
-    use_body_mask: bool = True,
+    exclude_black_border: bool = True,
     save_path: str | Path | None = None,
 ):
     """Plot original & enhanced images alongside their overlaid intensity histograms."""
-    mask = body_mask(original) if use_body_mask else None
     fig, axes = plt.subplots(1, 3, figsize=(12.0, 3.6))
 
     axes[0].imshow(original, cmap="gray", vmin=0, vmax=255)
@@ -38,11 +40,11 @@ def plot_histogram_comparison(
 
     orig_color = config.PLOT_COLORS.get("original", "blue")
     enh_color = config.PLOT_COLORS.get("enhanced", "green")
-    axes[2].hist(_pixels(original, mask), bins=64, range=(0, 255), density=True, alpha=0.5, color=orig_color, label="Original")
-    axes[2].hist(_pixels(enhanced, mask), bins=64, range=(0, 255), density=True, alpha=0.5, color=enh_color, label=method_name)
+    axes[2].hist(_pixels(original, exclude_black_border), bins=64, range=(0, 255), density=True, alpha=0.5, color=orig_color, label="Original")
+    axes[2].hist(_pixels(enhanced, exclude_black_border), bins=64, range=(0, 255), density=True, alpha=0.5, color=enh_color, label=method_name)
     axes[2].set_xlabel("Intensity (0-255)")
     axes[2].set_ylabel("Density")
-    axes[2].set_title("Body-Masked Histogram" if use_body_mask else "Intensity Histogram")
+    axes[2].set_title("Intensity Histogram")
     axes[2].legend(fontsize=8)
     axes[2].grid(alpha=0.25)
 
@@ -57,23 +59,22 @@ def plot_histogram_comparison(
 def plot_multi_histograms(
     original: np.ndarray,
     enhanced_dict: Mapping[str, np.ndarray],
-    use_body_mask: bool = True,
+    exclude_black_border: bool = True,
     save_path: str | Path | None = None,
 ):
     """Plot overlaid intensity histograms comparing multiple enhancement methods."""
-    mask = body_mask(original) if use_body_mask else None
     n = len(enhanced_dict)
     fig, axes = plt.subplots(1, max(1, n), figsize=(4.0 * max(1, n), 3.2), sharey=True)
     if n <= 1:
         axes = [axes]
 
-    orig_pixels = _pixels(original, mask)
+    orig_pixels = _pixels(original, exclude_black_border)
     orig_color = config.PLOT_COLORS.get("original", "blue")
     enh_color = config.PLOT_COLORS.get("enhanced", "green")
 
     for ax, (name, img) in zip(axes, enhanced_dict.items()):
         ax.hist(orig_pixels, bins=64, range=(0, 255), density=True, alpha=0.45, color=orig_color, label="Original")
-        ax.hist(_pixels(img, mask), bins=64, range=(0, 255), density=True, alpha=0.55, color=enh_color, label=name)
+        ax.hist(_pixels(img, exclude_black_border), bins=64, range=(0, 255), density=True, alpha=0.55, color=enh_color, label=name)
         ax.set_title(name, fontsize=9)
         ax.set_xlabel("Intensity")
         ax.legend(fontsize=7)

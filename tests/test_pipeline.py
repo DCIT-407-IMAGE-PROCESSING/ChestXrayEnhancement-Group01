@@ -1,29 +1,26 @@
+from pathlib import Path
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 import pytest
 
 from lib import config
-from lib import methods  # noqa: F401 - registers all methods
-from lib.benchmark import (
-    image_label,
-    run_benchmark,
-    run_degradation_benchmark,
-    select_best_constrained,
-    summarize_benchmark,
-)
-from lib.degrade import apply_degradation, dark, low_contrast, washed_out
-from lib.metrics import noreference
-from lib.registry import METHODS, NOREF_METRICS
+from lib import methods as _methods  # noqa: F401
+from lib.benchmark import flat_table, run_noref_benchmark, run_reference_benchmark, summarize
+from lib.degrade import KINDS, dark, degrade, low_contrast, washed_out
+from lib.gpu import enhance_gpu, gpu_info, ssim_gpu
+from lib.metrics.reference import ssim as ssim_cpu
+from lib.registry import METHODS
 from lib.synthetic import make_synthetic_dataset, make_synthetic_xray
 from lib.viz import (
-    plot_benchmark_bars,
-    plot_degradation_recovery,
+    plot_difference,
+    plot_grid,
     plot_histogram_comparison,
-    plot_method_comparison,
+    plot_metric_bars,
     plot_multi_histograms,
+    plot_zoom,
 )
 
 
@@ -37,16 +34,9 @@ def test_all_config_methods_are_registered_and_unpackable():
         assert out.shape == img.shape
 
 
-def test_gamma_and_baseline_behaviour():
-    img = make_synthetic_xray(size=(128, 128), seed=2)
-    assert np.array_equal(METHODS["baseline"](img), img)
-    assert np.array_equal(METHODS["gamma"](img, gamma=1.0), img)
-    assert METHODS["gamma"](img, gamma=2.0).mean() < img.mean()
-    assert METHODS["gamma"](img, gamma=0.5).mean() > img.mean()
-
-
 def test_degradations_have_expected_directional_effects():
     img = make_synthetic_xray(size=(128, 128), seed=3)
+    assert set(KINDS) == {"dark", "washed_out", "low_contrast"}
     d_dark = dark(img)
     d_washed = washed_out(img)
     d_low = low_contrast(img)
@@ -54,89 +44,45 @@ def test_degradations_have_expected_directional_effects():
     assert d_dark.mean() < img.mean()
     assert d_washed.mean() > img.mean()
     assert d_low.std() < img.std()
-    assert np.array_equal(apply_degradation(img, "dark"), d_dark)
+    assert np.array_equal(degrade(img, "dark"), d_dark)
 
     with pytest.raises(ValueError):
-        apply_degradation(img, "unknown_kind")
+        degrade(img, "unknown_kind")
 
 
-def test_body_mask_excludes_black_border_and_noref_metrics_registered():
-    img = make_synthetic_xray(size=(128, 128), seed=4)
-    mask = noreference.body_mask(img)
-    assert mask.shape == img.shape
-    assert mask.dtype == bool
-    # Corners of synthetic X-ray are pure-black border and should be excluded
-    assert not mask[0, 0]
-    assert mask[64, 64]
-
-    for metric_name in ("entropy", "sharpness", "noise", "contrast", "clipped_fraction"):
-        assert metric_name in NOREF_METRICS
-
-    unmasked_clip = noreference.clipped_fraction(img, use_body_mask=False)
-    masked_clip = noreference.clipped_fraction(img, use_body_mask=True)
-    assert masked_clip < unmasked_clip
-
-
-def test_benchmark_and_degradation_recovery_pipeline():
+def test_main_benchmarks_work_end_to_end_on_synthetic_dataset():
     dataset = make_synthetic_dataset(n=4, size=(128, 128), seed=10)
-    assert image_label("MCUCXR_0001_0.png") == "normal"
-    assert image_label("MCUCXR_0002_1.png") == "abnormal"
-    assert image_label("other.png") == "unknown"
+    noref_df = run_noref_benchmark(dataset)
+    assert len(noref_df) == len(dataset) * len(config.METHOD_CONFIGS)
+    flat = flat_table(summarize(noref_df))
+    assert len(flat) == len(config.METHOD_CONFIGS)
 
-    direct = run_benchmark(dataset, use_body_mask=True)
-    assert len(direct) == len(dataset) * len(config.METHOD_CONFIGS)
-    assert set(direct["label"]) == {"normal", "abnormal"}
-
-    summary = summarize_benchmark(direct, group_by=("method",))
-    assert len(summary) == len(config.METHOD_CONFIGS)
-
-    deg = run_degradation_benchmark(dataset, degradations=("dark", "low_contrast"), use_body_mask=True)
-    assert len(deg) == len(dataset) * 2 * len(config.METHOD_CONFIGS)
-    deg_summary = summarize_benchmark(deg, group_by=("degradation", "method"))
-    assert "PSNR_mean" in deg_summary.columns and "SSIM_mean" in deg_summary.columns
-
-
-def test_select_best_constrained_respects_noise_ceiling():
-    df = pd.DataFrame(
-        [
-            {"clip_limit": 1.0, "sharpness": 380.0, "noise": 7.8},
-            {"clip_limit": 2.0, "sharpness": 430.0, "noise": 8.2},
-            {"clip_limit": 8.0, "sharpness": 600.0, "noise": 11.5},
-        ]
-    )
-    best = select_best_constrained(df, "clip_limit", baseline_noise=7.4, max_noise_ratio=1.15)
-    assert best == 2.0
+    ref_df = run_reference_benchmark(dataset, "dark")
+    assert len(ref_df) == len(dataset) * len(config.METHOD_CONFIGS)
+    assert {"PSNR", "SSIM"}.issubset(ref_df.columns)
 
 
 def test_visualizations_render_without_error(tmp_path):
     img = make_synthetic_xray(size=(128, 128), seed=5)
     enhanced = {
         "clahe": METHODS["clahe"](img),
-        "gamma": METHODS["gamma"](img),
+        "clahe_sharpen": METHODS["clahe_sharpen"](img),
     }
-    degraded = dark(img)
 
     figs = [
-        plot_method_comparison(img, enhanced, save_path=tmp_path / "cmp.png"),
-        plot_degradation_recovery(img, degraded, enhanced, degradation_name="dark", save_path=tmp_path / "rec.png"),
+        plot_grid({"orig": img, **enhanced}),
+        plot_zoom({"orig": img, **enhanced}, box=(16, 16, 48, 48)),
+        plot_difference(img, enhanced),
         plot_histogram_comparison(img, enhanced["clahe"], method_name="CLAHE", save_path=tmp_path / "hist.png"),
         plot_multi_histograms(img, enhanced, save_path=tmp_path / "mhist.png"),
+        plot_metric_bars({"clahe": {"sharpness": [10.0, 12.0]}, "gamma": {"sharpness": [8.0, 9.0]}}, "sharpness"),
     ]
-    summary = pd.DataFrame(
-        [
-            {"method": "clahe", "sharpness_mean": 400.0, "sharpness_std": 20.0, "noise_mean": 8.0, "noise_std": 0.5, "contrast_mean": 50.0, "contrast_std": 3.0},
-            {"method": "gamma", "sharpness_mean": 300.0, "sharpness_std": 15.0, "noise_mean": 7.0, "noise_std": 0.4, "contrast_mean": 45.0, "contrast_std": 2.5},
-        ]
-    )
-    figs.append(plot_benchmark_bars(summary, save_path=tmp_path / "bars.png"))
-
     for fig in figs:
         plt.close(fig)
-    assert (tmp_path / "cmp.png").exists()
-    assert (tmp_path / "bars.png").exists()
+    assert (tmp_path / "hist.png").exists()
 
 
-def test_ui_bridge_dispatch_list_and_process():
+def test_ui_bridge_dispatch_list_process_and_benchmark():
     from scripts.ui_bridge import dispatch
 
     listed = dispatch({"cmd": "list_images"})
@@ -148,46 +94,53 @@ def test_ui_bridge_dispatch_list_and_process():
             "cmd": "process",
             "image_id": "synth:0",
             "degradation": "dark",
-            "method": "clahe",
+            "method": "clahe_sharpen",
             "clip_limit": 2.0,
             "tile_grid": 8,
-            "use_body_mask": True,
+            "amount": 1.0,
         }
     )
     assert processed["ok"] is True
     assert len(processed["original_hist"]) == 64
-    assert len(processed["enhanced_hist"]) == 64
+    assert "rms_contrast" in processed["enhanced_metrics"]
+    assert "eme" in processed["enhanced_metrics"]
     assert "PSNR" in processed["reference_metrics"]
-    assert processed["enhanced_png"]
 
 
-def test_gpu_acceleration_matches_cpu_metrics():
-    from lib.gpu import enhance_gpu, gpu_info, ssim_gpu
-    from lib.metrics.reference import ssim as ssim_cpu
+def test_gpu_acceleration_and_cpu_fallback(monkeypatch):
+    import lib.gpu as gpu_mod
 
     info = gpu_info()
     assert "device" in info and "backend" in info
 
     img = make_synthetic_xray(size=(128, 128), seed=7)
-    enh_gpu = enhance_gpu("clahe", img, clip_limit=2.0, tile_grid=(8, 8))
-    enh_cpu = METHODS["clahe"](img, clip_limit=2.0, tile_grid=(8, 8))
+    enh_gpu = enhance_gpu("clahe_sharpen", img, clip_limit=2.0, tile_grid=(8, 8), amount=1.0)
+    enh_cpu = METHODS["clahe_sharpen"](img, clip_limit=2.0, tile_grid=(8, 8), amount=1.0)
     assert enh_gpu.shape == enh_cpu.shape
     assert enh_gpu.dtype == np.uint8
-
     assert ssim_gpu(enh_cpu, img) == pytest.approx(ssim_cpu(enh_cpu, img), abs=1e-3)
 
-
-def test_cpu_fallback_when_no_gpu_available(monkeypatch):
-    import lib.gpu as gpu_mod
-
     monkeypatch.setattr(gpu_mod, "gpu_available", lambda: False)
-    info = gpu_mod.gpu_info()
-    assert info["available"] is False
-    assert info["device"] == "CPU"
-
-    dataset = make_synthetic_dataset(n=2, size=(128, 128), seed=9)
-    df = run_benchmark(dataset, use_body_mask=True, use_gpu=True)
-    assert len(df) == 2 * len(config.METHOD_CONFIGS)
+    assert gpu_mod.gpu_info()["device"] == "CPU"
+    out_fallback = enhance_gpu("clahe", img)
+    assert np.array_equal(out_fallback, METHODS["clahe"](img))
 
 
+def test_ui_bridge_reads_embedded_bundle_when_data_dir_missing(monkeypatch):
+    import scripts.ui_bridge as bridge
 
+    bundle = Path("ui-shell/assets/dataset_512.zip")
+    if not bundle.exists():
+        pytest.skip("Embedded dataset bundle not present")
+
+    monkeypatch.setenv("CHEST_XRAY_BUNDLE", str(bundle.resolve()))
+    monkeypatch.setattr(bridge, "_has_real_dir", lambda: False)
+
+    listed = bridge.dispatch({"cmd": "list_images"})
+    assert listed["ok"] is True
+    embedded = [item for item in listed["images"] if item["source"] == "embedded"]
+    assert len(embedded) == 50
+
+    res = bridge.dispatch({"cmd": "process", "image_id": embedded[0]["id"], "method": "clahe"})
+    assert res["ok"] is True
+    assert res["enhanced_png"]

@@ -6,7 +6,14 @@ import cv2
 import numpy as np
 
 from .data import to_uint8_gray
-from .metrics.noreference import clipped_fraction, contrast, entropy
+from .metrics.noreference import (
+    brightness_shift,
+    dynamic_range,
+    eme,
+    entropy,
+    rms_contrast,
+    sharpness as sharpness_cpu,
+)
 from .metrics.reference import (
     DEFAULT_DATA_RANGE,
     IDENTICAL_PSNR,
@@ -34,11 +41,7 @@ _GPU_PROBED: bool | None = None
 
 
 def gpu_available() -> bool:
-    """Return True if an OpenCV OpenCL GPU device is available and verified working.
-
-    Performs a lightweight one-time UMat kernel probe so machines without a GPU
-    (or with broken OpenCL drivers) silently fall back to CPU without crashing.
-    """
+    """Return True if an OpenCV OpenCL GPU device is available and verified working."""
     global _GPU_PROBED
     if _GPU_PROBED is not None:
         return _GPU_PROBED
@@ -52,7 +55,6 @@ def gpu_available() -> bool:
         if not (dev.available() and cv2.ocl.useOpenCL()):
             _GPU_PROBED = False
             return False
-        # Verify an actual OpenCL kernel executes cleanly on this machine
         probe = cv2.UMat(np.zeros((16, 16), dtype=np.uint8))
         _ = cv2.GaussianBlur(probe, (3, 3), 0.0).get()
         _GPU_PROBED = True
@@ -96,7 +98,6 @@ def enhance_gpu(method_name: str, image, **kwargs) -> np.ndarray:
     """Run a registered enhancement method on GPU via cv2.UMat, falling back to CPU."""
     if not gpu_available():
         return METHODS[method_name](image, **kwargs)
-
     try:
         return _enhance_gpu_impl(method_name, image, **kwargs)
     except cv2.error:
@@ -106,15 +107,9 @@ def enhance_gpu(method_name: str, image, **kwargs) -> np.ndarray:
 def _enhance_gpu_impl(method_name: str, image, **kwargs) -> np.ndarray:
     gray = to_uint8_gray(np.asarray(image))
 
-    if method_name == "baseline":
-        return gray.copy()
-
-    if method_name == "gamma":
-        # 256-byte LUT on 512x512 is sub-millisecond on CPU (faster than PCIe upload)
-        return METHODS[method_name](image, **kwargs)
-
-    if method_name == "histogram_equalization":
-        return METHODS[method_name](image, **kwargs)
+    # Fast 1-pass LUT methods run sub-millisecond on CPU (faster than PCIe upload)
+    if method_name in ("baseline", "gamma", "auto_gamma", "hist_eq"):
+        return METHODS[method_name](gray, **kwargs)
 
     if method_name == "clahe":
         clip_limit = float(kwargs.get("clip_limit", 2.0))
@@ -122,31 +117,29 @@ def _enhance_gpu_impl(method_name: str, image, **kwargs) -> np.ndarray:
         if isinstance(tile_grid, int):
             tile_grid = (tile_grid, tile_grid)
         u_img = cv2.UMat(gray)
-        engine = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(int(tile_grid[0]), int(tile_grid[1])))
+        engine = cv2.createCLAHE(
+            clipLimit=clip_limit,
+            tileGridSize=(int(tile_grid[0]), int(tile_grid[1])),
+        )
         return engine.apply(u_img).get()
 
-    if method_name == "denoise_clahe":
+    if method_name == "clahe_sharpen":
         clip_limit = float(kwargs.get("clip_limit", 2.0))
         tile_grid = kwargs.get("tile_grid", (8, 8))
         if isinstance(tile_grid, int):
             tile_grid = (tile_grid, tile_grid)
-        bilateral_d = int(kwargs.get("bilateral_d", 5))
-        sigma_color = float(kwargs.get("sigma_color", 25.0))
-        sigma_space = float(kwargs.get("sigma_space", 25.0))
-        unsharp_amount = float(kwargs.get("unsharp_amount", 0.35))
-        unsharp_sigma = float(kwargs.get("unsharp_sigma", 1.5))
+        amount = float(kwargs.get("amount", 1.0))
 
         u_img = cv2.UMat(gray)
-        u_den = cv2.bilateralFilter(u_img, d=bilateral_d, sigmaColor=sigma_color, sigmaSpace=sigma_space)
-        engine = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(int(tile_grid[0]), int(tile_grid[1])))
-        u_enh = engine.apply(u_den)
-
-        if unsharp_amount == 0.0:
+        engine = cv2.createCLAHE(
+            clipLimit=clip_limit,
+            tileGridSize=(int(tile_grid[0]), int(tile_grid[1])),
+        )
+        u_enh = engine.apply(u_img)
+        if amount == 0.0:
             return u_enh.get()
-
-        # Stay on GPU for unsharp masking (no intermediate .get() round-trip)
-        u_blur = cv2.GaussianBlur(u_enh, (0, 0), unsharp_sigma)
-        u_sharp = cv2.addWeighted(u_enh, 1.0 + unsharp_amount, u_blur, -unsharp_amount, 0.0)
+        u_blur = cv2.GaussianBlur(u_enh, (3, 3), sigmaX=0)
+        u_sharp = cv2.addWeighted(u_enh, 1.0 + amount, u_blur, -amount, 0.0)
         return u_sharp.get()
 
     return METHODS[method_name](image, **kwargs)
@@ -195,7 +188,6 @@ def _ssim_gpu_impl(enhanced, reference, data_range: float = DEFAULT_DATA_RANGE) 
         mu_re,
     )
 
-    # Keep the entire SSIM formula on GPU; only transfer back the scalar mean
     num1 = cv2.add(cv2.multiply(mu_re, 2.0), c1)
     num2 = cv2.add(cv2.multiply(cov_re, 2.0), c2)
     den1 = cv2.add(cv2.add(mu_r_sq, mu_e_sq), c1)
@@ -212,36 +204,26 @@ def evaluate_ref_gpu(enhanced, reference) -> dict[str, float]:
     return {"PSNR": p, "SSIM": s}
 
 
-def evaluate_noref_gpu(image, mask=None) -> dict[str, float]:
-    """Compute no-reference metrics on GPU, falling back cleanly to CPU."""
-    from .metrics.noreference import evaluate as eval_cpu
-
-    gray = to_uint8_gray(np.asarray(image))
-    if not gpu_available():
-        return eval_cpu(gray, mask=mask)
-
-    try:
-        u_gray = cv2.UMat(gray)
-        lap = cv2.Laplacian(u_gray, cv2.CV_32F).get()
-
-        u_f = cv2.UMat(gray.astype(np.float32))
-        blurred = cv2.GaussianBlur(u_f, (5, 5), 0.0).get()
-        residual = gray.astype(np.float32) - blurred
-    except cv2.error:
-        return eval_cpu(gray, mask=mask)
-
-    if mask is not None:
-        m = np.asarray(mask, dtype=bool)
-        sharp_val = float(np.var(lap[m]))
-        noise_val = float(np.std(residual[m]))
+def evaluate_noref_gpu(enhanced, original=None) -> dict[str, float]:
+    """Compute all canonical no-reference metrics with GPU-accelerated Sobel sharpness."""
+    gray = to_uint8_gray(np.asarray(enhanced))
+    if gpu_available():
+        try:
+            u_f = cv2.UMat(gray.astype(np.float32))
+            gx = cv2.Sobel(u_f, cv2.CV_32F, 1, 0, ksize=3)
+            gy = cv2.Sobel(u_f, cv2.CV_32F, 0, 1, ksize=3)
+            mag = cv2.magnitude(gx, gy)
+            sharp_val = float(cv2.mean(mag)[0])
+        except cv2.error:
+            sharp_val = sharpness_cpu(gray)
     else:
-        sharp_val = float(np.var(lap))
-        noise_val = float(np.std(residual))
+        sharp_val = sharpness_cpu(gray)
 
     return {
-        "entropy": entropy(gray, mask=mask),
+        "rms_contrast": rms_contrast(gray),
+        "entropy": entropy(gray),
+        "dynamic_range": dynamic_range(gray),
         "sharpness": sharp_val,
-        "noise": noise_val,
-        "contrast": contrast(gray, mask=mask),
-        "clipped_fraction": clipped_fraction(gray, mask=mask),
+        "eme": eme(gray),
+        "brightness_shift": brightness_shift(gray, original),
     }

@@ -5,12 +5,16 @@ import numpy as np
 from .data import to_uint8_gray
 
 __all__ = [
+    "KINDS",
     "dark",
     "washed_out",
     "low_contrast",
+    "degrade",
     "apply_degradation",
     "DEGRADATION_FUNCS",
 ]
+
+KINDS = ("dark", "washed_out", "low_contrast")
 
 
 def _prepare(image) -> np.ndarray:
@@ -62,3 +66,6 @@ def apply_degradation(image, kind: str, **kwargs) -> np.ndarray:
         valid = ", ".join(sorted(DEGRADATION_FUNCS))
         raise ValueError(f"Unknown degradation '{kind}'. Expected one of: {valid}")
     return DEGRADATION_FUNCS[kind](image, **kwargs)
+
+
+degrade = apply_degradation

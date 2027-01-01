@@ -12,9 +12,25 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+const EMBEDDED_DATASET_ZIP: &[u8] = include_bytes!("../assets/dataset_512.zip");
+
 use base64::Engine;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
+
+fn materialize_embedded_bundle() -> Option<PathBuf> {
+    let target = std::env::temp_dir().join("chest_xray_dataset_512.zip");
+    let already_ok = std::fs::metadata(&target)
+        .map(|m| m.len() == EMBEDDED_DATASET_ZIP.len() as u64)
+        .unwrap_or(false);
+    if already_ok {
+        return Some(target);
+    }
+    if std::fs::write(&target, EMBEDDED_DATASET_ZIP).is_ok() {
+        return Some(target);
+    }
+    None
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct ImageEntry {
@@ -26,11 +42,12 @@ struct ImageEntry {
 
 #[derive(Debug, Clone, Deserialize)]
 struct NoRefMetrics {
+    rms_contrast: f64,
     entropy: f64,
+    dynamic_range: f64,
     sharpness: f64,
-    noise: f64,
-    contrast: f64,
-    clipped_fraction: f64,
+    eme: f64,
+    brightness_shift: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -44,11 +61,12 @@ struct RefMetrics {
 #[derive(Debug, Clone, Deserialize)]
 struct BenchmarkRow {
     method: String,
-    sharpness: f64,
-    noise: f64,
-    contrast: f64,
+    rms_contrast: f64,
     entropy: f64,
-    clipped_fraction: f64,
+    dynamic_range: f64,
+    sharpness: f64,
+    eme: f64,
+    brightness_shift: f64,
     psnr: f64,
     ssim: f64,
     ms: f64,
@@ -65,12 +83,11 @@ enum BridgeRequest {
         gamma: f32,
         clip_limit: f32,
         tile_grid: i32,
-        unsharp_amount: f32,
-        use_body_mask: bool,
+        amount: f32,
+        exclude_border: bool,
     },
     Benchmark {
         n: i32,
-        use_body_mask: bool,
         use_gpu: bool,
     },
 }
@@ -122,8 +139,8 @@ struct XrayApp {
     gamma: f32,
     clip_limit: f32,
     tile_grid: i32,
-    unsharp_amount: f32,
-    use_body_mask: bool,
+    amount: f32,
+    exclude_border: bool,
     show_diff: bool,
 
     dirty: bool,
@@ -197,15 +214,18 @@ fn spawn_python_worker(
         let bridge_path = project_root.join("scripts").join("ui_bridge.py");
         let python_cmd = detect_python(&project_root);
 
-        let mut child = match new_hidden_command(&python_cmd)
-            .arg("-u")
+        let mut cmd = new_hidden_command(&python_cmd);
+        cmd.arg("-u")
             .arg(&bridge_path)
             .current_dir(&project_root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
+            .stderr(Stdio::piped());
+        if let Some(bundle_path) = materialize_embedded_bundle() {
+            cmd.env("CHEST_XRAY_BUNDLE", bundle_path);
+        }
+
+        let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
                 let _ = tx_evt.send(WorkerEvent::Error(format!(
@@ -462,8 +482,8 @@ impl XrayApp {
             gamma: 1.5,
             clip_limit: 2.0,
             tile_grid: 8,
-            unsharp_amount: 0.35,
-            use_body_mask: true,
+            amount: 1.0,
+            exclude_border: true,
             show_diff: false,
             dirty: false,
             in_flight: false,
@@ -502,8 +522,8 @@ impl XrayApp {
             gamma: self.gamma,
             clip_limit: self.clip_limit,
             tile_grid: self.tile_grid,
-            unsharp_amount: self.unsharp_amount,
-            use_body_mask: self.use_body_mask,
+            amount: self.amount,
+            exclude_border: self.exclude_border,
         };
         if self.tx.send(req).is_ok() {
             self.dirty = false;
@@ -584,23 +604,27 @@ impl XrayApp {
         match self.method.as_str() {
             "baseline" => (
                 "Baseline (No Enhancement)",
-                "Passes the 8-bit grayscale X-ray through unchanged. Use this as the reference point to judge whether other methods actually improve visibility or just add noise.",
+                "Passes the 8-bit grayscale X-ray through unchanged. Use this as the reference point to judge whether other methods actually improve visibility.",
             ),
             "gamma" => (
                 "Gamma Correction (Power Law)",
-                "Applies a global curve I_out = I_in^gamma. Values < 1 brighten dark/underexposed scans; values > 1 darken washed-out scans. Simple and noise-safe, but cannot boost local lung detail without shifting global brightness.",
+                "Applies output = 255 * (r / 255)^gamma. Values < 1 brighten dark/underexposed scans; values > 1 darken washed-out scans.",
             ),
-            "histogram_equalization" => (
-                "Global Histogram Equalization (HE)",
-                "Spreads the entire image's intensity distribution uniformly from 0 to 255. Maximizes global contrast, but often amplifies background noise and washes out subtle lung-field graduations.",
+            "auto_gamma" => (
+                "Auto Gamma",
+                "Automatically chooses gamma (clamped to [0.4, 2.5]) so the image's mean brightness moves toward mid-gray (0.5).",
+            ),
+            "hist_eq" => (
+                "Global Histogram Equalization (hist_eq)",
+                "Spreads the entire image's intensity distribution uniformly from 0 to 255 via a cumulative distribution LUT. Maximizes global contrast but can amplify noise.",
             ),
             "clahe" => (
                 "CLAHE (Adaptive Local Contrast)",
-                "Equalizes histograms inside local tiles (e.g. 8x8) and clips tall bins to cap slope/noise amplification, then blends tiles bilinearly. Clip 2 / 8x8 is the recommended balanced default.",
+                "Equalizes histograms inside local tiles (default 8x8) and clips tall bins (default 2.0) to cap noise amplification, then blends tiles bilinearly.",
             ),
-            "denoise_clahe" => (
-                "Denoise + CLAHE + Unsharp Mask",
-                "Runs an edge-preserving bilateral filter before CLAHE, then applies a mild unsharp mask. Raises rib and vascular clarity while keeping high-frequency lung grain lower than plain CLAHE.",
+            "clahe_sharpen" => (
+                "CLAHE + Unsharp Mask (clahe_sharpen)",
+                "Applies CLAHE and then adds a scaled high-frequency detail layer (enhanced - 3x3 Gaussian blur) controlled by the 'Amount' slider.",
             ),
             _ => ("Enhancement Method", ""),
         }
@@ -630,8 +654,7 @@ impl XrayApp {
             .fold(0.0001_f32, f32::max);
 
         let bins = self.original_hist.len() as f32;
-        let pad = 6.0;
-        let inner = rect.shrink(pad);
+        let inner = rect.shrink(6.0);
         let bar_w = inner.width() / bins;
 
         let orig_col = egui::Color32::from_rgba_unmultiplied(70, 145, 255, 130);
@@ -664,8 +687,8 @@ impl XrayApp {
         ui.horizontal(|ui| {
             ui.colored_label(egui::Color32::from_rgb(90, 165, 255), "■ Original");
             ui.colored_label(egui::Color32::from_rgb(70, 220, 130), "■ Enhanced");
-            ui.label(if self.use_body_mask {
-                "(Body-masked 0–255 intensity distribution)"
+            ui.label(if self.exclude_border {
+                "(Foreground 0–255 intensity distribution)"
             } else {
                 "(Full-image 0–255 intensity distribution)"
             });
@@ -703,7 +726,6 @@ impl eframe::App for XrayApp {
                     ui.heading("Controls");
                     ui.add_space(4.0);
 
-                    // Image selector
                     ui.label("X-Ray Sample:");
                     if !self.images.is_empty() {
                         let cur = &self.images[self.selected_idx];
@@ -750,7 +772,6 @@ impl eframe::App for XrayApp {
 
                     ui.separator();
 
-                    // Degradation simulator
                     ui.label("Simulate Exposure Degradation:");
                     let degradations = [
                         ("none", "None (Original X-Ray)"),
@@ -780,14 +801,14 @@ impl eframe::App for XrayApp {
 
                     ui.separator();
 
-                    // Method selector
                     ui.label("Enhancement Method:");
                     let methods = [
                         ("baseline", "Baseline (No-op)"),
                         ("gamma", "Gamma Correction"),
-                        ("histogram_equalization", "Histogram Equalization (HE)"),
+                        ("auto_gamma", "Auto Gamma"),
+                        ("hist_eq", "Histogram Equalization (hist_eq)"),
                         ("clahe", "CLAHE (Local Contrast)"),
-                        ("denoise_clahe", "Denoise + CLAHE + Unsharp"),
+                        ("clahe_sharpen", "CLAHE + Sharpen"),
                     ];
                     for (key, label) in methods {
                         if ui
@@ -800,7 +821,6 @@ impl eframe::App for XrayApp {
 
                     ui.add_space(6.0);
 
-                    // Dynamic sliders per method
                     if self.method == "gamma" {
                         if ui
                             .add(egui::Slider::new(&mut self.gamma, 0.3..=2.5).text("Gamma"))
@@ -808,7 +828,7 @@ impl eframe::App for XrayApp {
                         {
                             self.dirty = true;
                         }
-                    } else if self.method == "clahe" || self.method == "denoise_clahe" {
+                    } else if self.method == "clahe" || self.method == "clahe_sharpen" {
                         if ui
                             .add(
                                 egui::Slider::new(&mut self.clip_limit, 0.5..=10.0)
@@ -824,12 +844,9 @@ impl eframe::App for XrayApp {
                         {
                             self.dirty = true;
                         }
-                        if self.method == "denoise_clahe" {
+                        if self.method == "clahe_sharpen" {
                             if ui
-                                .add(
-                                    egui::Slider::new(&mut self.unsharp_amount, 0.0..=1.2)
-                                        .text("Unsharp"),
-                                )
+                                .add(egui::Slider::new(&mut self.amount, 0.0..=2.5).text("Amount"))
                                 .changed()
                             {
                                 self.dirty = true;
@@ -841,18 +858,14 @@ impl eframe::App for XrayApp {
                         self.gamma = 1.5;
                         self.clip_limit = 2.0;
                         self.tile_grid = 8;
-                        self.unsharp_amount = 0.35;
+                        self.amount = 1.0;
                         self.dirty = true;
                     }
 
                     ui.separator();
 
-                    // Options
                     if ui
-                        .checkbox(&mut self.use_body_mask, "Body-Masked Metrics")
-                        .on_hover_text(
-                            "Excludes the ~15.8% pure-black X-ray border so sharpness, noise, entropy, and clipping measure lung anatomy.",
-                        )
+                        .checkbox(&mut self.exclude_border, "Exclude Border in Histogram")
                         .changed()
                     {
                         self.dirty = true;
@@ -861,7 +874,6 @@ impl eframe::App for XrayApp {
 
                     ui.separator();
 
-                    // Educational card
                     let (title, body) = self.method_explanation();
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.strong(title);
@@ -886,7 +898,6 @@ impl eframe::App for XrayApp {
 impl XrayApp {
     fn draw_compare_tab(&self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().show(ui, |ui| {
-            // Side-by-side image strip
             let mut panels: Vec<(&str, &egui::TextureHandle)> = Vec::new();
             if let Some(t) = &self.tex_original {
                 panels.push(("Original", t));
@@ -921,13 +932,12 @@ impl XrayApp {
             ui.add_space(10.0);
             ui.separator();
 
-            // Metrics table
             if let (Some(orig), Some(enh), Some(ref_m)) = (
                 &self.original_metrics,
                 &self.enhanced_metrics,
                 &self.reference_metrics,
             ) {
-                ui.heading("Quantitative Comparison");
+                ui.heading("Quantitative Comparison (Canonical Project Metrics)");
                 ui.add_space(4.0);
 
                 egui::Grid::new("metrics_grid")
@@ -943,44 +953,46 @@ impl XrayApp {
 
                         metric_row(
                             ui,
-                            "Sharpness (Laplacian)",
+                            "Sharpness (Sobel)",
                             orig.sharpness,
                             enh.sharpness,
-                            "Higher = crisper ribs & lung markings",
-                            false,
-                        );
-                        metric_row(
-                            ui,
-                            "High-Pass Noise",
-                            orig.noise,
-                            enh.noise,
-                            "Lower = less grain (keep within +15% of baseline)",
-                            true,
+                            "Mean Sobel gradient magnitude",
                         );
                         metric_row(
                             ui,
                             "RMS Contrast",
-                            orig.contrast,
-                            enh.contrast,
-                            "Higher = broader intensity spread",
-                            false,
+                            orig.rms_contrast,
+                            enh.rms_contrast,
+                            "Standard deviation of pixel brightness",
+                        );
+                        metric_row(
+                            ui,
+                            "Dynamic Range (p99-p1)",
+                            orig.dynamic_range,
+                            enh.dynamic_range,
+                            "99th minus 1st percentile brightness",
+                        );
+                        metric_row(
+                            ui,
+                            "EME (32x32 blocks)",
+                            orig.eme,
+                            enh.eme,
+                            "Local block contrast measure",
                         );
                         metric_row(
                             ui,
                             "Entropy (bits)",
                             orig.entropy,
                             enh.entropy,
-                            "Information spread (not reliable alone)",
-                            false,
+                            "Histogram entropy (0 to 8 bits)",
                         );
-                        metric_row(
-                            ui,
-                            "Clipped Pixels (%)",
-                            orig.clipped_fraction * 100.0,
-                            enh.clipped_fraction * 100.0,
-                            "Pixels <=2 or >=253 (artifact warning)",
-                            true,
-                        );
+
+                        ui.strong("Brightness Shift");
+                        ui.label("0.00");
+                        ui.label(format!("{:+.2}", enh.brightness_shift));
+                        ui.label("—");
+                        ui.label("Mean brightness change vs original");
+                        ui.end_row();
 
                         ui.strong(if self.degradation != "none" {
                             "Recovery PSNR (vs clean)"
@@ -1015,7 +1027,7 @@ impl XrayApp {
     fn draw_benchmark_tab(&mut self, ui: &mut egui::Ui) {
         ui.heading("Multi-Method Dataset Benchmark");
         ui.label(
-            "Runs all 5 registered enhancement methods across N X-rays and aggregates mean metrics.",
+            "Runs all registered enhancement methods across N X-rays and aggregates mean scores.",
         );
         ui.add_space(6.0);
 
@@ -1027,7 +1039,6 @@ impl XrayApp {
                 self.bench_in_flight = true;
                 let _ = self.tx.send(BridgeRequest::Benchmark {
                     n: self.bench_n,
-                    use_body_mask: self.use_body_mask,
                     use_gpu: self.use_gpu,
                 });
             }
@@ -1058,15 +1069,16 @@ impl XrayApp {
         egui::ScrollArea::both().show(ui, |ui| {
             egui::Grid::new("bench_grid")
                 .striped(true)
-                .spacing([16.0, 6.0])
+                .spacing([14.0, 6.0])
                 .show(ui, |ui| {
                     for header in [
                         "Method",
                         "Sharpness",
-                        "Noise",
-                        "Contrast",
+                        "RMS Contrast",
+                        "Dyn Range",
+                        "EME",
                         "Entropy",
-                        "Clipped %",
+                        "Bright Shift",
                         "PSNR (dB)",
                         "SSIM",
                         "ms / img",
@@ -1078,10 +1090,11 @@ impl XrayApp {
                     for row in &self.bench_rows {
                         ui.strong(&row.method);
                         ui.label(format!("{:.1}", row.sharpness));
-                        ui.label(format!("{:.2}", row.noise));
-                        ui.label(format!("{:.1}", row.contrast));
+                        ui.label(format!("{:.1}", row.rms_contrast));
+                        ui.label(format!("{:.1}", row.dynamic_range));
+                        ui.label(format!("{:.2}", row.eme));
                         ui.label(format!("{:.3}", row.entropy));
-                        ui.label(format!("{:.2}%", row.clipped_fraction * 100.0));
+                        ui.label(format!("{:+.1}", row.brightness_shift));
                         ui.label(format!("{:.2}", row.psnr));
                         ui.label(format!("{:.3}", row.ssim));
                         ui.label(format!("{:.1}", row.ms));
@@ -1096,16 +1109,18 @@ impl XrayApp {
                 ui.add_space(6.0);
 
                 let count = self.bench_previews.len() as f32;
-                let side = ((ui.available_width() - 16.0 * count) / count).clamp(150.0, 260.0);
+                let side = ((ui.available_width() - 14.0 * count) / count).clamp(135.0, 230.0);
                 ui.horizontal(|ui| {
                     for (method_name, tex) in &self.bench_previews {
                         ui.vertical(|ui| {
                             ui.strong(method_name);
                             ui.image((tex.id(), egui::vec2(side, side)));
-                            if let Some(row) = self.bench_rows.iter().find(|r| &r.method == method_name) {
+                            if let Some(row) =
+                                self.bench_rows.iter().find(|r| &r.method == method_name)
+                            {
                                 ui.label(format!(
-                                    "sharp {:.0} | noise {:.2}\nSSIM {:.3} | {:.1} ms",
-                                    row.sharpness, row.noise, row.ssim, row.ms
+                                    "sharp {:.1} | EME {:.1}\nSSIM {:.3} | {:.1} ms",
+                                    row.sharpness, row.eme, row.ssim, row.ms
                                 ));
                             }
                         });
@@ -1116,14 +1131,7 @@ impl XrayApp {
     }
 }
 
-fn metric_row(
-    ui: &mut egui::Ui,
-    name: &str,
-    orig: f64,
-    enh: f64,
-    note: &str,
-    lower_is_better: bool,
-) {
+fn metric_row(ui: &mut egui::Ui, name: &str, orig: f64, enh: f64, note: &str) {
     ui.strong(name);
     ui.label(format!("{:.2}", orig));
     ui.label(format!("{:.2}", enh));
@@ -1133,14 +1141,9 @@ fn metric_row(
     } else {
         0.0
     };
-    let good = if lower_is_better {
-        pct <= 15.0
-    } else {
-        pct >= 0.0
-    };
-    let color = if (pct).abs() < 0.5 {
+    let color = if pct.abs() < 0.5 {
         egui::Color32::LIGHT_GRAY
-    } else if good {
+    } else if pct >= 0.0 {
         egui::Color32::from_rgb(90, 215, 130)
     } else {
         egui::Color32::from_rgb(240, 150, 80)
@@ -1153,8 +1156,8 @@ fn metric_row(
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1240.0, 820.0])
-            .with_min_inner_size([900.0, 620.0]),
+            .with_inner_size([1280.0, 840.0])
+            .with_min_inner_size([920.0, 620.0]),
         ..Default::default()
     };
     eframe::run_native(
