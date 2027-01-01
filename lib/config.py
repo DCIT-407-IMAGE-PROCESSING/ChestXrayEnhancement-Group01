@@ -15,19 +15,18 @@ N_IMAGES = 50
 
 # Image enhancement method configurations
 METHOD_CONFIGS = {
-    "baseline": {},
     "gamma": {
         "gamma": 1.5
     },
-    "histogram_equalization": {},
+    "hist_eq": {},
     "clahe": {
         "clip_limit": 2.0,
         "tile_grid": (8, 8)
     },
-    "denoise_clahe": {
+    "clahe_sharpen": {
         "clip_limit": 2.0,
         "tile_grid": (8, 8),
-        "unsharp_amount": 0.35
+        "amount": 1.0
     }
 }
 

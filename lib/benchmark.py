@@ -1,186 +1,226 @@
+"""Run image enhancement benchmarks and summarize their results."""
+
 from __future__ import annotations
 
+import importlib
+import pkgutil
+import statistics
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 import pandas as pd
+from scipy.stats import wilcoxon
 
-from . import config
-from . import methods as _methods  # noqa: F401 - ensures methods are registered
-from .degrade import apply_degradation
-from .gpu import enhance_gpu, evaluate_noref_gpu, evaluate_ref_gpu, gpu_available
-from .metrics import noreference, reference
-from .registry import METHODS
+from . import config, degrade, methods, metrics
+from .registry import METHODS, NOREF_METRICS, REF_METRICS
+from .tuning import _metric_direction
 
-__all__ = [
-    "image_label",
-    "run_benchmark",
-    "run_degradation_benchmark",
-    "summarize_benchmark",
-    "select_best_constrained",
-]
+TIMING_REPEATS = 3
+_IMAGE_COLUMN = "image"
+_METHOD_COLUMN = "method"
+_TIME_COLUMN = "time_ms"
 
 
-def image_label(filename: str) -> str:
-    """Infer 'normal' (_0) or 'abnormal' (_1) class label from Montgomery filenames."""
-    stem = str(filename).rsplit(".", 1)[0]
-    if stem.endswith("_0"):
-        return "normal"
-    if stem.endswith("_1"):
-        return "abnormal"
-    return "unknown"
+def _load_plugins() -> None:
+    """Import method and metric modules so their registration decorators run."""
+    for package in (methods, metrics):
+        for module in pkgutil.iter_modules(package.__path__):
+            importlib.import_module(f"{package.__name__}.{module.name}")
 
 
-def _resolve_methods(methods: Mapping[str, dict] | None) -> dict[str, dict]:
-    configs = dict(config.METHOD_CONFIGS if methods is None else methods)
-    for name in configs:
+def _image_items(images: Mapping[Any, Any] | Iterable[Any]):
+    if isinstance(images, Mapping):
+        return images.items()
+    return enumerate(images)
+
+
+def _configured_methods() -> list[tuple[str, Any, dict[str, Any]]]:
+    _load_plugins()
+    if not config.METHOD_CONFIGS:
+        raise ValueError("config.METHOD_CONFIGS must contain at least one method")
+    configured = []
+    for name, kwargs in config.METHOD_CONFIGS.items():
         if name not in METHODS:
-            valid = ", ".join(sorted(METHODS))
-            raise KeyError(f"Unknown method '{name}'. Registered: {valid}")
-    return configs
-
-
-def run_benchmark(
-    images: Mapping[str, object],
-    methods: Mapping[str, dict] | None = None,
-    use_body_mask: bool = True,
-    use_gpu: bool = True,
-) -> pd.DataFrame:
-    """Benchmark registered enhancement methods across a dataset of images.
-
-    Computes no-reference metrics (inside the body mask by default to exclude
-    the black X-ray border), reference similarity (PSNR/SSIM vs original),
-    runtime in milliseconds, and Normal/Abnormal label. Automatically uses
-    OpenCV OpenCL GPU acceleration when ``use_gpu=True`` and a GPU is available.
-    """
-    method_configs = _resolve_methods(methods)
-    accel = bool(use_gpu and gpu_available())
-    rows: list[dict] = []
-
-    for name, original in images.items():
-        label = image_label(name)
-        mask = noreference.body_mask(original) if use_body_mask else None
-
-        for method_name, kwargs in method_configs.items():
-            t0 = time.perf_counter()
-            if accel:
-                enhanced = enhance_gpu(method_name, original, **kwargs)
-            else:
-                enhanced = METHODS[method_name](original, **kwargs)
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-
-            if accel:
-                noref_scores = evaluate_noref_gpu(enhanced, mask=mask)
-                ref_scores = evaluate_ref_gpu(enhanced, original)
-            else:
-                noref_scores = noreference.evaluate(enhanced, mask=mask)
-                ref_scores = reference.evaluate(enhanced, original)
-
-            rows.append(
-                {
-                    "image": name,
-                    "label": label,
-                    "method": method_name,
-                    "ms": elapsed_ms,
-                    **noref_scores,
-                    **ref_scores,
-                }
+            registered = ", ".join(sorted(METHODS)) or "(none)"
+            raise KeyError(
+                f"Configured method '{name}' is not registered. "
+                f"Registered methods: {registered}"
             )
+        configured.append((name, METHODS[name], dict(kwargs)))
+    return configured
 
-    return pd.DataFrame(rows)
+
+def _time_method(method, image, kwargs) -> tuple[Any, float]:
+    """Run an enhancement repeatedly and report the median elapsed milliseconds."""
+    elapsed_ms = []
+    enhanced = None
+    for _ in range(TIMING_REPEATS):
+        started = time.perf_counter()
+        enhanced = method(image, **kwargs)
+        elapsed_ms.append((time.perf_counter() - started) * 1000.0)
+    return enhanced, statistics.median(elapsed_ms)
 
 
-def run_degradation_benchmark(
-    images: Mapping[str, object],
-    degradations: Sequence[str] | None = None,
-    methods: Mapping[str, dict] | None = None,
-    use_body_mask: bool = True,
-    use_gpu: bool = True,
+def _table(rows: list[dict[str, Any]], score_names) -> pd.DataFrame:
+    columns = [_IMAGE_COLUMN, _METHOD_COLUMN, _TIME_COLUMN, *score_names]
+    return pd.DataFrame(rows, columns=columns)
+
+
+def run_reference_benchmark(
+    images: Mapping[Any, Any] | Iterable[Any],
+    degradation: str,
 ) -> pd.DataFrame:
-    """Evaluate restoration quality by degrading clean X-rays and measuring recovery.
+    """Enhance degraded images and score each result against its clean image."""
+    configured_methods = _configured_methods()
+    _load_plugins()
+    if not REF_METRICS:
+        raise RuntimeError("no reference metrics are registered")
+    degrade_image = getattr(degrade, "degrade", None)
+    if not callable(degrade_image):
+        raise RuntimeError("lib.degrade.degrade is not available")
+    rows = []
 
-    Reference metrics (PSNR/SSIM) compare the enhanced degraded image back
-    against the clean, undegraded original.
-    """
-    method_configs = _resolve_methods(methods)
-    deg_list = list(config.DEGRADATIONS if degradations is None else degradations)
-    accel = bool(use_gpu and gpu_available())
-    rows: list[dict] = []
+    for image_name, reference in _image_items(images):
+        damaged = degrade_image(reference, degradation)
+        for method_name, method, kwargs in configured_methods:
+            enhanced, elapsed_ms = _time_method(method, damaged, kwargs)
+            row = {
+                _IMAGE_COLUMN: image_name,
+                _METHOD_COLUMN: method_name,
+                _TIME_COLUMN: elapsed_ms,
+            }
+            row.update(
+                (metric_name, float(metric(enhanced, reference)))
+                for metric_name, metric in REF_METRICS.items()
+            )
+            rows.append(row)
 
-    for name, original in images.items():
-        label = image_label(name)
-        mask = noreference.body_mask(original) if use_body_mask else None
+    return _table(rows, REF_METRICS)
 
-        for deg_name in deg_list:
-            degraded = apply_degradation(original, deg_name)
 
-            for method_name, kwargs in method_configs.items():
-                t0 = time.perf_counter()
-                if accel:
-                    recovered = enhance_gpu(method_name, degraded, **kwargs)
+def run_noref_benchmark(images: Mapping[Any, Any] | Iterable[Any]) -> pd.DataFrame:
+    """Enhance real images and compute registered no-reference quality scores."""
+    configured_methods = _configured_methods()
+    _load_plugins()
+    if not NOREF_METRICS:
+        raise RuntimeError("no no-reference metrics are registered")
+    rows = []
+
+    for image_name, image in _image_items(images):
+        for method_name, method, kwargs in configured_methods:
+            enhanced, elapsed_ms = _time_method(method, image, kwargs)
+            row = {
+                _IMAGE_COLUMN: image_name,
+                _METHOD_COLUMN: method_name,
+                _TIME_COLUMN: elapsed_ms,
+            }
+            for metric_name, metric in NOREF_METRICS.items():
+                if metric_name == "brightness_shift":
+                    row[metric_name] = float(metric(enhanced, image))
                 else:
-                    recovered = METHODS[method_name](degraded, **kwargs)
-                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                    row[metric_name] = float(metric(enhanced))
+            rows.append(row)
 
-                if accel:
-                    noref_scores = evaluate_noref_gpu(recovered, mask=mask)
-                    ref_scores = evaluate_ref_gpu(recovered, original)
-                else:
-                    noref_scores = noreference.evaluate(recovered, mask=mask)
-                    ref_scores = reference.evaluate(recovered, original)
-
-                rows.append(
-                    {
-                        "image": name,
-                        "label": label,
-                        "degradation": deg_name,
-                        "method": method_name,
-                        "ms": elapsed_ms,
-                        **noref_scores,
-                        **ref_scores,
-                    }
-                )
-
-    return pd.DataFrame(rows)
+    return _table(rows, NOREF_METRICS)
 
 
-def summarize_benchmark(
-    df: pd.DataFrame,
-    group_by: Sequence[str] = ("method",),
-) -> pd.DataFrame:
-    """Aggregate benchmark metrics by mean and std for the requested grouping."""
-    metric_cols = [
-        col
-        for col in ("sharpness", "noise", "contrast", "entropy", "clipped_fraction", "PSNR", "SSIM", "ms")
-        if col in df.columns
+def summarize(table: pd.DataFrame) -> pd.DataFrame:
+    """Return each method's mean and sample standard deviation per numeric score."""
+    _require_columns(table, (_METHOD_COLUMN,))
+    numeric_columns = [
+        column
+        for column in table.select_dtypes(include="number").columns
+        if column != _IMAGE_COLUMN
     ]
-    grouped = df.groupby(list(group_by), sort=False)[metric_cols].agg(["mean", "std"])
-    grouped.columns = [f"{col}_{stat}" for col, stat in grouped.columns]
-    return grouped.reset_index()
+    if not numeric_columns:
+        raise ValueError("table must contain at least one numeric score column")
+    return table.groupby(_METHOD_COLUMN, sort=False)[numeric_columns].agg(["mean", "std"])
 
 
-def select_best_constrained(
-    df: pd.DataFrame,
-    param_col: str,
-    sharpness_col: str = "sharpness",
-    noise_col: str = "noise",
-    baseline_noise: float | None = None,
-    max_noise_ratio: float = 1.15,
+def flat_table(summary: pd.DataFrame) -> pd.DataFrame:
+    """Format a summary as one row per method with ``mean +/- spread`` cells."""
+    if not isinstance(summary.columns, pd.MultiIndex):
+        raise TypeError("summary must be the grouped output of summarize()")
+
+    flat = pd.DataFrame(index=summary.index)
+    metrics_found = summary.columns.get_level_values(0).unique()
+    for metric_name in metrics_found:
+        if (metric_name, "mean") not in summary.columns or (
+            metric_name,
+            "std",
+        ) not in summary.columns:
+            raise ValueError("summary columns must contain mean and std for each score")
+        means = summary[(metric_name, "mean")]
+        spreads = summary[(metric_name, "std")]
+        flat[metric_name] = [
+            f"{mean:.3f} +/- {spread:.3f}"
+            if pd.notna(spread)
+            else f"{mean:.3f} +/- NA"
+            for mean, spread in zip(means, spreads)
+        ]
+    flat.index.name = _METHOD_COLUMN
+    return flat.reset_index()
+
+
+def paired_test(
+    table: pd.DataFrame,
+    metric: str,
+    method_a: str,
+    method_b: str,
 ):
-    """Select the parameter value maximizing sharpness within a noise ceiling.
+    """Run a two-sided paired Wilcoxon signed-rank test across matched images."""
+    if method_a == method_b:
+        raise ValueError("method_a and method_b must be different methods")
+    _require_columns(table, (_IMAGE_COLUMN, _METHOD_COLUMN, metric))
+    selected = table.loc[
+        table[_METHOD_COLUMN].isin((method_a, method_b)),
+        [_IMAGE_COLUMN, _METHOD_COLUMN, metric],
+    ]
+    if selected.duplicated([_IMAGE_COLUMN, _METHOD_COLUMN]).any():
+        raise ValueError("table must have at most one row per image and method")
 
-    If no candidate satisfies ``noise <= baseline_noise * max_noise_ratio``,
-    falls back to the candidate with the lowest noise.
-    """
-    if df.empty:
-        raise ValueError("df must not be empty")
-    if baseline_noise is None:
-        baseline_noise = float(df[noise_col].min())
+    paired = selected.pivot(index=_IMAGE_COLUMN, columns=_METHOD_COLUMN, values=metric)
+    missing_methods = {method_a, method_b} - set(paired.columns)
+    if missing_methods:
+        raise ValueError(f"method(s) not found in table: {', '.join(sorted(missing_methods))}")
+    paired = paired[[method_a, method_b]].dropna()
+    if paired.empty:
+        raise ValueError("no images have scores for both methods")
+    differences = paired[method_a] - paired[method_b]
+    zero_method = "zsplit" if (differences == 0).all() else "wilcox"
+    return wilcoxon(
+        paired[method_a],
+        paired[method_b],
+        alternative="two-sided",
+        zero_method=zero_method,
+    )
 
-    ceiling = float(baseline_noise) * float(max_noise_ratio)
-    feasible = df[df[noise_col] <= ceiling]
-    if feasible.empty:
-        best_idx = df[noise_col].idxmin()
-    else:
-        best_idx = feasible[sharpness_col].idxmax()
-    return df.loc[best_idx, param_col]
+
+def winner_counts(table: pd.DataFrame, metric: str) -> pd.Series:
+    """Count per-image best scores for every method; exact ties count for each."""
+    _require_columns(table, (_IMAGE_COLUMN, _METHOD_COLUMN, metric))
+    methods_in_table = table[_METHOD_COLUMN].drop_duplicates().tolist()
+    counts = pd.Series(0, index=methods_in_table, dtype="int64", name="wins")
+    direction = _metric_direction(metric)
+
+    for _, image_scores in table.groupby(_IMAGE_COLUMN, sort=False):
+        scores = image_scores.dropna(subset=[metric])
+        if scores.empty:
+            continue
+        if "brightness_shift" in metric.lower():
+            ranked_scores = scores[metric].abs()
+            best_score = ranked_scores.min()
+        else:
+            ranked_scores = scores[metric]
+            best_score = ranked_scores.min() if direction == "min" else ranked_scores.max()
+        winners = scores.loc[ranked_scores == best_score, _METHOD_COLUMN].unique()
+        counts.loc[winners] += 1
+    counts.index.name = _METHOD_COLUMN
+    return counts
+
+
+def _require_columns(table: pd.DataFrame, required) -> None:
+    missing = [column for column in required if column not in table.columns]
+    if missing:
+        raise KeyError(f"table is missing required column(s): {', '.join(missing)}")

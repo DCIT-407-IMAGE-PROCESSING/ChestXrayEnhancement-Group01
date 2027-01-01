@@ -1,71 +1,6 @@
-# Chest X-Ray Enhancement (Group 01)
+# Real-data parameter sweeps
 
-Contrast and detail enhancement benchmark for the Montgomery County Chest X-ray
-Dataset (50 images: 25 Normal `_0.png`, 25 Abnormal `_1.png`).
-
-## Setup
-
-```powershell
-pip install -r requirements.txt
-```
-
-Place the PNG dataset images in `data/images/` (see `data/README.md`). Both
-`data/images/` and `Chest_Xray_Dataset.zip` are git-ignored.
-
-## Project Structure
-
-- `lib/config.py` — dataset paths, seeds, image size (`512x512`), `METHOD_CONFIGS`, and degradations.
-- `lib/data.py` — grayscale `uint8` image loading (`get_dataset`, `load_folder`, `dataset_summary`).
-- `lib/registry.py` — `@register_method`, `@register_ref_metric`, `@register_noref_metric`.
-- `lib/methods/` — `baseline`, `gamma`, `histogram_equalization`, `clahe`, and `denoise_clahe` (bilateral denoise + CLAHE + mild unsharp mask).
-- `lib/metrics/` — reference metrics (`PSNR`, `SSIM`, `mse`) and no-reference metrics (`entropy`, `sharpness`, `noise`, `contrast`, `clipped_fraction`, plus `body_mask` to exclude black borders).
-- `lib/degrade.py` — synthetic degradations (`dark`, `washed_out`, `low_contrast`) for restoration testing.
-- `lib/synthetic.py` — deterministic synthetic chest X-ray phantoms for offline testing.
-- `lib/benchmark.py` — direct enhancement benchmark, Normal/Abnormal stratification, degradation-recovery benchmark, and constrained sharpness-vs-noise selection.
-- `lib/viz/` — side-by-side method comparisons, degradation recovery strips, benchmark bar charts, and body-masked histograms.
-- `ui-shell/` — native Rust (`eframe`/`egui`) desktop UI shell communicating with `scripts/ui_bridge.py` for live parameter tuning, difference heatmaps, overlaid histograms, and one-click benchmarking.
-- `chest_xray_enhancement.ipynb` — interactive end-to-end walkthrough notebook.
-
-## Running the Interactive Rust Desktop UI
-
-Requires Rust (`cargo`) and the Python environment above:
-
-```powershell
-cargo run --manifest-path ui-shell/Cargo.toml
-```
-
-Features:
-- Browse all 50 real Montgomery X-rays (Normal/Abnormal badges) + synthetic phantoms.
-- Switch between all 5 enhancement methods with live sliders (`gamma`, `clip_limit`, `tile_grid`, `unsharp_amount`) and built-in method explanations.
-- Simulate exposure degradations (`dark`, `washed_out`, `low_contrast`) and inspect recovery PSNR/SSIM, 3× difference heatmaps, and live overlaid intensity histograms.
-- Run the multi-method dataset benchmark directly from the **Dataset Benchmark** tab.
-
-## Running Scripts
-
-### Full Enhancement & Degradation-Recovery Benchmark
-
-```powershell
-python -m scripts.run_benchmark
-# Or run offline with synthetic phantoms:
-python -m scripts.run_benchmark --synthetic --n 10
-```
-
-Writes per-image and aggregated CSVs (`benchmark_summary.csv`,
-`benchmark_by_label.csv`, `degradation_recovery_summary.csv`) to `results/`.
-
-### CLAHE Settings Study
-
-```powershell
-python scripts/clahe_dataset_sweep.py
-python scripts/clahe_settings_grid.py
-```
-
-See `results/clahe_trends.md` for detailed findings.
-
-### Real-Data Parameter Sweeps
-
-Run the gamma and CLAHE sweeps against the PNG images in `data/images/` (or pass
-`--data-dir`):
+Run the gamma and CLAHE sweeps against the PNG images in `images-dataset`:
 
 ```powershell
 python -m scripts.run_real_data_sweeps
@@ -77,12 +12,43 @@ sweep holds the tile grid at 8x8; the tile-grid sweep holds the clip limit at
 2.0. Images are resized to a maximum side of 1024 pixels for the sweep.
 
 CSV tables, entropy curves, and `tuning_recommendations.txt` are written to
-`results/`. Entropy is only an information/contrast proxy, not a validated
-clinical quality measure; pair it with sharpness, noise, and visual inspection
-before adopting settings in `METHOD_CONFIGS`.
+`results/`. The selected setting is the one with the highest mean grayscale
+histogram entropy. The plots also show the fraction of pixels near intensity
+limits as an artifact warning. Entropy is only an information/contrast proxy,
+not a validated clinical quality measure; inspect the enhanced images before
+using the settings in `METHOD_CONFIGS`.
 
-## Running Tests
+## Benchmarking
 
-```powershell
-pytest
+The benchmark functions in `lib.benchmark` return one row per image and
+enhancement method. Rows include the image identifier, method name, median
+`time_ms`, and one column for each registered score. Reference benchmarks
+degrade clean images before enhancement; no-reference benchmarks enhance the
+provided real images directly.
+
+```python
+from lib.benchmark import (
+    flat_table,
+    paired_test,
+    run_reference_benchmark,
+    summarize,
+    winner_counts,
+)
+
+scores = run_reference_benchmark(images, degradation="dark")
+print(flat_table(summarize(scores)).to_string(index=False))
+print(paired_test(scores, "PSNR", "clahe", "hist_eq"))
+print(winner_counts(scores, "PSNR"))
 ```
+
+The summary reports each score's mean and sample standard deviation across
+images. This shows both typical performance and how much it varies by image;
+the spread is not a confidence interval. Enhancement time is measured over
+three repeats and reported as the median, which is less sensitive to an
+occasional scheduling or background-load spike than the mean. `paired_test`
+uses a two-sided Wilcoxon signed-rank test on images scored by both methods:
+its p-value is the probability, under the test's no-systematic-difference
+assumption, of seeing a difference at least this extreme. It is not the
+probability that the methods are truly equal. `winner_counts` uses lower-is-
+better ordering for error metrics and absolute brightness shift, higher-is-
+better for other metrics, and counts exact ties for each tied method.

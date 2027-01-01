@@ -1,45 +1,38 @@
-from __future__ import annotations
+"""Gamma correction: output = 255 * (r / 255) ** gamma."""
 
-from numbers import Real
-
-import cv2
 import numpy as np
 
-from ..data import to_uint8_gray
 from ..registry import register_method
 
-DEFAULT_GAMMA = 1.5
-TUNABLE = {
-    "gamma": [round(0.4 + 0.1 * index, 1) for index in range(17)],
-}
-
-__all__ = ["gamma_correction", "gamma", "DEFAULT_GAMMA", "TUNABLE"]
+# Limits for auto_gamma, so very dark or very bright images are not pushed too far.
+AUTO_GAMMA_MIN = 0.4
+AUTO_GAMMA_MAX = 2.5
 
 
-def _check_gamma(value: Real) -> float:
-    if isinstance(value, bool) or not isinstance(value, Real):
-        raise TypeError("gamma must be a positive real number")
-    result = float(value)
-    if not np.isfinite(result) or result <= 0.0:
-        raise ValueError("gamma must be a positive finite number")
-    return result
+def gamma_lut(gamma):
+    """Return a 256-entry uint8 lookup table for the given gamma (> 0)."""
+    if gamma <= 0:
+        raise ValueError("gamma must be greater than 0")
+    r = np.arange(256) / 255.0
+    return np.round(255.0 * r ** gamma).astype(np.uint8)
 
 
 @register_method("gamma")
-def gamma_correction(image, gamma: Real = DEFAULT_GAMMA) -> np.ndarray:
-    """Apply power-law (gamma) intensity correction to a grayscale image."""
-    array = np.asarray(image)
-    if array.size == 0:
-        raise ValueError("image must not be empty")
-
-    g = _check_gamma(gamma)
-    gray = to_uint8_gray(array)
-    lut = np.clip(
-        np.round(((np.arange(256, dtype=np.float32) / 255.0) ** g) * 255.0),
-        0,
-        255,
-    ).astype(np.uint8)
-    return cv2.LUT(gray, lut)
+def gamma_correction(img, gamma=1.0):
+    """Apply gamma correction to a uint8 image (grayscale or colour)."""
+    if img.dtype != np.uint8:
+        raise TypeError("img must be uint8")
+    # Each pixel value is used as an index into the table.
+    return gamma_lut(gamma)[img]
 
 
-gamma = gamma_correction
+@register_method("auto_gamma")
+def auto_gamma(img):
+    """Choose gamma so that mean brightness moves towards 0.5."""
+    mean = img.mean() / 255.0
+    # log(0) and division by log(1) = 0 are undefined, so stay just inside (0, 1).
+    mean = np.clip(mean, 1e-6, 1 - 1e-6)
+    # Solve mean ** gamma = 0.5 for gamma.
+    gamma = np.log(0.5) / np.log(mean)
+    gamma = float(np.clip(gamma, AUTO_GAMMA_MIN, AUTO_GAMMA_MAX))
+    return gamma_correction(img, gamma)

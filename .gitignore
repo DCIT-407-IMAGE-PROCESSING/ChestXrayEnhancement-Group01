@@ -1,8 +1,6 @@
-# PNG images
+# PNG images & Dataset
 *.png
 *.PNG
-
-# Dataset
 data/images/
 Chest_Xray_Dataset.zip
 
@@ -19,3 +17,4 @@ Thumbs.db
 
 # Rust build artifacts (keep ChestXrayExplorer.exe tracked for teammates without Rust)
 ui-shell/target/
+ui-shell/assets/dataset_512.zip
