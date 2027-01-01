@@ -1,6 +1,7 @@
 # PNG images & Dataset
 *.png
 *.PNG
+!docs/ui_explorer.png
 data/images/
 Chest_Xray_Dataset.zip
 
