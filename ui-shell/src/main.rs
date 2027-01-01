@@ -776,8 +776,9 @@ impl eframe::App for XrayApp {
                     let degradations = [
                         ("none", "None (Original X-Ray)"),
                         ("dark", "Dark (Underexposed)"),
-                        ("washed_out", "Washed Out (Overexposed)"),
-                        ("low_contrast", "Low Contrast"),
+                        ("bright", "Bright (Overexposed)"),
+                        ("low_contrast", "Low Contrast (Washed Out)"),
+                        ("hazy_noisy", "Hazy + Noisy"),
                     ];
                     egui::ComboBox::from_id_salt("deg_combo")
                         .width(245.0)

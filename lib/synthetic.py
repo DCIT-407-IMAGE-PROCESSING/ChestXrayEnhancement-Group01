@@ -1,81 +1,116 @@
-from __future__ import annotations
+"""Synthetic chest-like "phantom" images (Member 3).
 
-import cv2
+These pictures let the team test their code before the real X-rays arrive.
+They are NOT real anatomy: never use them for reported results.
+
+A phantom is drawn in floating point (0-255) from soft-edged shapes:
+    - a mid-grey body (torso) on a dark background
+    - two dark lung fields
+    - a bright vertical spine
+    - a heart shadow overlapping the left lung (image right)
+    - faint curved ribs over the lungs
+    - a little Gaussian noise
+and finally rounded to a 2-D uint8 image. The same seed always gives the
+same picture.
+"""
+
 import numpy as np
 
-__all__ = ["make_synthetic_xray", "make_synthetic_dataset"]
+from . import config
 
 
-def make_synthetic_xray(
-    size: tuple[int, int] = (512, 512),
-    seed: int = 42,
-    abnormal: bool = False,
-) -> np.ndarray:
-    """Generate a deterministic synthetic chest-X-ray-like uint8 grayscale phantom.
+def _as_size(size):
+    """Accept an int (square) or a (height, width) pair."""
+    if size is None:
+        size = config.IMAGE_SIZE
+    if isinstance(size, (int, np.integer)):
+        return int(size), int(size)
+    height, width = size
+    return int(height), int(width)
 
-    Includes a black border, bright torso silhouette, darker left/right lung fields,
-    subtle rib bands, central spine/mediastinum, fine parenchymal texture, and an
-    optional focal opacity when ``abnormal=True``.
+
+def _soft_ellipse(yy, xx, cy, cx, ry, rx, edge=0.04):
+    """Ellipse mask in [0, 1] with a smooth edge (1 inside, 0 outside).
+
+    yy, xx are normalised coordinates in [0, 1]. ``edge`` sets how blurry
+    the border is, so the shapes look like X-ray shadows rather than
+    cut-out stickers.
     """
-    height, width = int(size[0]), int(size[1])
-    if height < 32 or width < 32:
-        raise ValueError("size must be at least (32, 32)")
+    r = np.sqrt(((yy - cy) / ry) ** 2 + ((xx - cx) / rx) ** 2)
+    return 1.0 / (1.0 + np.exp((r - 1.0) / edge))
 
+
+def make_phantom(seed=None, size=None):
+    """Draw one fake chest-like picture as a 2-D uint8 array.
+
+    Parameters
+    ----------
+    seed : int, optional
+        Random seed for the small shape variations and noise.
+        Defaults to ``config.SEED``. Same seed = same image.
+    size : int or (height, width), optional
+        Output size. Defaults to ``config.IMAGE_SIZE``.
+    """
+    if seed is None:
+        seed = config.SEED
+    height, width = _as_size(size)
     rng = np.random.default_rng(seed)
-    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
-    yn = (yy / (height - 1)) * 2.0 - 1.0
-    xn = (xx / (width - 1)) * 2.0 - 1.0
 
-    # Dark background outside the body
-    img = np.full((height, width), 2.0, dtype=np.float32)
+    # Normalised pixel coordinates in [0, 1].
+    yy, xx = np.mgrid[0:height, 0:width].astype(np.float64)
+    yy /= max(height - 1, 1)
+    xx /= max(width - 1, 1)
 
-    # Torso silhouette
-    torso = ((xn / 0.78) ** 2 + ((yn - 0.06) / 0.86) ** 2) <= 1.0
-    img[torso] = 165.0 - 25.0 * (xn[torso] ** 2)
+    # Small random variations so each phantom is a bit different.
+    jitter = lambda scale: rng.uniform(-scale, scale)
+    lung_dx = 0.20 + jitter(0.02)          # half distance between lungs
+    lung_cy = 0.47 + jitter(0.03)
+    lung_ry = 0.30 + jitter(0.03)
+    lung_rx = 0.15 + jitter(0.015)
+    heart_cy = 0.62 + jitter(0.03)
+    heart_cx = 0.57 + jitter(0.02)
+    rib_phase = rng.uniform(0, 2 * np.pi)
 
-    # Left and right lung fields (darker air-filled regions)
-    left_lung = (((xn + 0.30) / 0.24) ** 2 + ((yn + 0.04) / 0.56) ** 2) <= 1.0
-    right_lung = (((xn - 0.30) / 0.24) ** 2 + ((yn + 0.04) / 0.56) ** 2) <= 1.0
-    lungs = left_lung | right_lung
-    img[lungs] = 68.0 + 18.0 * np.cos(yn[lungs] * np.pi)
+    img = np.full((height, width), 15.0)   # dark background (air outside body)
 
-    # Central spine and mediastinum
-    spine = (np.abs(xn) < 0.09) & (np.abs(yn) < 0.78)
-    img[spine] = np.maximum(img[spine], 200.0)
+    # Torso: mid-grey soft tissue.
+    body = _soft_ellipse(yy, xx, 0.55, 0.5, 0.55, 0.43, edge=0.03)
+    img += 140.0 * body
 
-    # Rib arcs across the lung fields
-    rib_wave = np.sin((yn + 0.12 * (xn ** 2)) * 22.0)
-    img[lungs] += 14.0 * rib_wave[lungs]
+    # Lungs: air-filled, so darker than soft tissue.
+    left = _soft_ellipse(yy, xx, lung_cy, 0.5 - lung_dx, lung_ry, lung_rx)
+    right = _soft_ellipse(yy, xx, lung_cy, 0.5 + lung_dx, lung_ry, lung_rx)
+    lungs = np.clip(left + right, 0, 1)
+    img -= 90.0 * lungs
 
-    # Subtle vascular/parenchymal texture inside the torso
-    texture = rng.normal(0.0, 4.0, size=(height, width)).astype(np.float32)
-    img[torso] += texture[torso]
+    # Faint ribs: curved bands, visible only over the lungs.
+    curve = yy + 0.12 * ((xx - 0.5) / 0.4) ** 2     # bands bend downwards at the sides
+    ribs = np.clip(np.sin(2 * np.pi * 9 * curve + rib_phase), 0, 1) ** 4
+    img += 25.0 * ribs * lungs
 
-    # Optional focal lung opacity for abnormal samples
-    if abnormal:
-        cx = float(rng.uniform(0.18, 0.38)) * (1.0 if rng.random() > 0.5 else -1.0)
-        cy = float(rng.uniform(-0.25, 0.25))
-        radius = float(rng.uniform(0.08, 0.14))
-        blob = np.exp(-(((xn - cx) ** 2 + (yn - cy) ** 2) / (2.0 * (radius ** 2))))
-        img += 55.0 * blob * lungs.astype(np.float32)
+    # Heart: soft-tissue shadow overlapping the left lung (image right).
+    heart = _soft_ellipse(yy, xx, heart_cy, heart_cx, 0.15, 0.13, edge=0.05)
+    img = img * (1 - heart) + 150.0 * heart
 
-    img = cv2.GaussianBlur(img, (5, 5), 1.0)
-    img[~torso] = np.clip(rng.normal(1.0, 0.5, size=int((~torso).sum())), 0.0, 2.0)
-    return np.clip(np.round(img), 0, 255).astype(np.uint8)
+    # Spine: bright bone column down the middle.
+    spine = _soft_ellipse(yy, xx, 0.55, 0.5, 0.60, 0.035, edge=0.06)
+    img = img * (1 - spine) + 225.0 * spine
+
+    # A little noise, like a real detector.
+    img += rng.normal(0.0, 3.0, size=img.shape)
+
+    return np.clip(np.rint(img), 0, 255).astype(np.uint8)
 
 
-def make_synthetic_dataset(
-    n: int = 10,
-    size: tuple[int, int] = (512, 512),
-    seed: int = 42,
-) -> dict[str, np.ndarray]:
-    """Generate a balanced dict of synthetic X-rays named with _0.png / _1.png labels."""
-    if n < 1:
-        raise ValueError("n must be >= 1")
-    dataset: dict[str, np.ndarray] = {}
-    for idx in range(n):
-        abnormal = (idx % 2) == 1
-        label = 1 if abnormal else 0
-        name = f"SYNTH_{idx + 1:04d}_{label}.png"
-        dataset[name] = make_synthetic_xray(size=size, seed=seed + idx, abnormal=abnormal)
-    return dataset
+def make_phantom_set(n, size=None, seed=None):
+    """Make ``n`` phantoms as a dictionary ``{name: image}``.
+
+    The dictionary has the same shape as ``data.get_dataset()`` so the
+    phantoms can be dropped into any code that expects the real dataset.
+    Image ``i`` uses seed ``seed + i``, so the whole set is repeatable.
+    """
+    if seed is None:
+        seed = config.SEED
+    if n < 0:
+        raise ValueError("n must be zero or positive")
+    return {f"phantom_{i:03d}": make_phantom(seed + i, size) for i in range(int(n))}

@@ -14,7 +14,7 @@ from lib.benchmark import (
     winner_counts,
 )
 from lib.data import get_dataset
-from lib.synthetic import make_synthetic_dataset
+from lib.synthetic import make_phantom_set
 
 
 def main() -> None:
@@ -39,7 +39,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.synthetic or not config.IMAGE_DIR.exists() or not any(config.IMAGE_DIR.glob("*.png")):
-        images = make_synthetic_dataset(n=args.n, size=config.IMAGE_SIZE, seed=config.SEED)
+        images = make_phantom_set(args.n, size=config.IMAGE_SIZE, seed=config.SEED)
         source = "synthetic"
     else:
         images = get_dataset(n=args.n)

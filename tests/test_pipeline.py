@@ -9,11 +9,11 @@ import pytest
 from lib import config
 from lib import methods as _methods  # noqa: F401
 from lib.benchmark import flat_table, run_noref_benchmark, run_reference_benchmark, summarize
-from lib.degrade import KINDS, dark, degrade, low_contrast, washed_out
+from lib.degrade import KINDS, degrade, overexpose, reduce_contrast, underexpose
 from lib.gpu import enhance_gpu, gpu_info, ssim_gpu
 from lib.metrics.reference import ssim as ssim_cpu
 from lib.registry import METHODS
-from lib.synthetic import make_synthetic_dataset, make_synthetic_xray
+from lib.synthetic import make_phantom, make_phantom_set
 from lib.viz import (
     plot_difference,
     plot_grid,
@@ -25,7 +25,7 @@ from lib.viz import (
 
 
 def test_all_config_methods_are_registered_and_unpackable():
-    img = make_synthetic_xray(size=(128, 128), seed=1)
+    img = make_phantom(seed=1, size=(128, 128))
     for name, kwargs in config.METHOD_CONFIGS.items():
         assert name in METHODS
         out = METHODS[name](img, **kwargs)
@@ -35,23 +35,20 @@ def test_all_config_methods_are_registered_and_unpackable():
 
 
 def test_degradations_have_expected_directional_effects():
-    img = make_synthetic_xray(size=(128, 128), seed=3)
-    assert set(KINDS) == {"dark", "washed_out", "low_contrast"}
-    d_dark = dark(img)
-    d_washed = washed_out(img)
-    d_low = low_contrast(img)
-
-    assert d_dark.mean() < img.mean()
-    assert d_washed.mean() > img.mean()
-    assert d_low.std() < img.std()
-    assert np.array_equal(degrade(img, "dark"), d_dark)
+    img = make_phantom(seed=3, size=(128, 128))
+    assert set(KINDS) == {"low_contrast", "dark", "bright", "hazy_noisy"}
+    assert underexpose(img).mean() < img.mean()
+    assert overexpose(img).mean() > img.mean()
+    assert reduce_contrast(img).std() < img.std()
+    assert np.array_equal(degrade(img, "dark"), underexpose(img, 0.35))
+    assert np.array_equal(degrade(img, "washed_out"), degrade(img, "low_contrast"))
 
     with pytest.raises(ValueError):
         degrade(img, "unknown_kind")
 
 
 def test_main_benchmarks_work_end_to_end_on_synthetic_dataset():
-    dataset = make_synthetic_dataset(n=4, size=(128, 128), seed=10)
+    dataset = make_phantom_set(4, size=(128, 128), seed=10)
     noref_df = run_noref_benchmark(dataset)
     assert len(noref_df) == len(dataset) * len(config.METHOD_CONFIGS)
     flat = flat_table(summarize(noref_df))
@@ -63,7 +60,7 @@ def test_main_benchmarks_work_end_to_end_on_synthetic_dataset():
 
 
 def test_visualizations_render_without_error(tmp_path):
-    img = make_synthetic_xray(size=(128, 128), seed=5)
+    img = make_phantom(seed=5, size=(128, 128))
     enhanced = {
         "clahe": METHODS["clahe"](img),
         "clahe_sharpen": METHODS["clahe_sharpen"](img),
@@ -113,7 +110,7 @@ def test_gpu_acceleration_and_cpu_fallback(monkeypatch):
     info = gpu_info()
     assert "device" in info and "backend" in info
 
-    img = make_synthetic_xray(size=(128, 128), seed=7)
+    img = make_phantom(seed=7, size=(128, 128))
     enh_gpu = enhance_gpu("clahe_sharpen", img, clip_limit=2.0, tile_grid=(8, 8), amount=1.0)
     enh_cpu = METHODS["clahe_sharpen"](img, clip_limit=2.0, tile_grid=(8, 8), amount=1.0)
     assert enh_gpu.shape == enh_cpu.shape

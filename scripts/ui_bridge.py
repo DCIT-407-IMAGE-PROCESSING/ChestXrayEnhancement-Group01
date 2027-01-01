@@ -27,7 +27,7 @@ from lib.degrade import degrade
 from lib.gpu import enhance_gpu, evaluate_noref_gpu, evaluate_ref_gpu, gpu_available, gpu_info
 from lib.metrics import noreference, reference
 from lib.registry import METHODS
-from lib.synthetic import make_synthetic_dataset, make_synthetic_xray
+from lib.synthetic import make_phantom, make_phantom_set
 
 
 _IMAGE_CACHE: dict[str, np.ndarray] = {}
@@ -99,13 +99,12 @@ def _list_images() -> list[dict[str, str]]:
                     }
                 )
     for idx in range(6):
-        label_num = idx % 2
-        name = f"SYNTH_{idx + 1:04d}_{label_num}.png"
+        name = f"PHANTOM_{idx + 1:04d}.png"
         items.append(
             {
                 "id": f"synth:{idx}",
                 "name": name,
-                "label": "abnormal" if label_num == 1 else "normal",
+                "label": "phantom",
                 "source": "synthetic",
             }
         )
@@ -137,11 +136,7 @@ def _load_by_id(image_id: str) -> np.ndarray:
         img = _load_from_bundle(bundle, filename)
     elif image_id.startswith("synth:"):
         idx = int(image_id.split(":", 1)[1])
-        img = make_synthetic_xray(
-            size=config.IMAGE_SIZE,
-            seed=config.SEED + idx,
-            abnormal=(idx % 2 == 1),
-        )
+        img = make_phantom(seed=config.SEED + idx, size=config.IMAGE_SIZE)
     else:
         raise ValueError(f"Unknown image id: {image_id}")
 
@@ -239,7 +234,7 @@ def _handle_benchmark(req: dict[str, Any]) -> dict[str, Any]:
                 images[name] = _IMAGE_CACHE[key]
         source = f"embedded ({len(images)} images)"
     else:
-        images = make_synthetic_dataset(n=n, size=config.IMAGE_SIZE, seed=config.SEED)
+        images = make_phantom_set(n, size=config.IMAGE_SIZE, seed=config.SEED)
         source = f"synthetic ({len(images)} images)"
 
     accel = bool(use_gpu and gpu_available())
