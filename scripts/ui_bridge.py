@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import sys
 import time
@@ -22,6 +23,7 @@ from lib import methods as _methods  # noqa: F401 - registers all methods
 from lib.benchmark import image_label, run_benchmark, summarize_benchmark
 from lib.data import load_image
 from lib.degrade import apply_degradation
+from lib.gpu import gpu_info
 from lib.metrics import noreference, reference
 from lib.registry import METHODS
 from lib.synthetic import make_synthetic_dataset, make_synthetic_xray
@@ -158,16 +160,26 @@ def _handle_process(req: dict[str, Any]) -> dict[str, Any]:
 def _handle_benchmark(req: dict[str, Any]) -> dict[str, Any]:
     n = max(2, min(50, int(req.get("n", 10))))
     use_body_mask = bool(req.get("use_body_mask", True))
+    use_gpu = bool(req.get("use_gpu", True))
 
     if config.IMAGE_DIR.exists():
         real_files = sorted(config.IMAGE_DIR.glob("*.png"))[:n]
-        images = {p.name: load_image(p, config.IMAGE_SIZE) for p in real_files}
+        missing = [p for p in real_files if f"real:{p.name}" not in _IMAGE_CACHE]
+        if missing:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                loaded = list(pool.map(lambda p: load_image(p, config.IMAGE_SIZE), missing))
+            for p, img in zip(missing, loaded):
+                _IMAGE_CACHE[f"real:{p.name}"] = img
+        images = {p.name: _IMAGE_CACHE[f"real:{p.name}"] for p in real_files}
         source = f"real ({len(images)} images)"
     else:
         images = make_synthetic_dataset(n=n, size=config.IMAGE_SIZE, seed=config.SEED)
         source = f"synthetic ({len(images)} images)"
 
-    df = run_benchmark(images, use_body_mask=use_body_mask)
+    info = gpu_info() if use_gpu else {"device": "CPU (forced)", "backend": "CPU"}
+    t0 = time.perf_counter()
+    df = run_benchmark(images, use_body_mask=use_body_mask, use_gpu=use_gpu)
+    total_ms = (time.perf_counter() - t0) * 1000.0
     summary = summarize_benchmark(df, group_by=("method",))
 
     rows = []
@@ -185,13 +197,24 @@ def _handle_benchmark(req: dict[str, Any]) -> dict[str, Any]:
                 "ms": float(row["ms_mean"]),
             }
         )
-    return {"ok": True, "source": source, "rows": rows}
+    return {
+        "ok": True,
+        "source": source,
+        "device": f"{info['device']} [{info['backend']}]",
+        "total_ms": total_ms,
+        "rows": rows,
+    }
 
 
 def dispatch(req: dict[str, Any]) -> dict[str, Any]:
     cmd = req.get("cmd")
     if cmd == "list_images":
-        return {"ok": True, "images": _list_images()}
+        info = gpu_info()
+        return {
+            "ok": True,
+            "images": _list_images(),
+            "device": f"{info['device']} [{info['backend']}]",
+        }
     if cmd == "process":
         return _handle_process(req)
     if cmd == "benchmark":

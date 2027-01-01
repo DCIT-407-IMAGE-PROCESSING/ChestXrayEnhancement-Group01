@@ -8,6 +8,7 @@ import pandas as pd
 from . import config
 from . import methods as _methods  # noqa: F401 - ensures methods are registered
 from .degrade import apply_degradation
+from .gpu import enhance_gpu, evaluate_noref_gpu, evaluate_ref_gpu, gpu_available
 from .metrics import noreference, reference
 from .registry import METHODS
 
@@ -43,14 +44,17 @@ def run_benchmark(
     images: Mapping[str, object],
     methods: Mapping[str, dict] | None = None,
     use_body_mask: bool = True,
+    use_gpu: bool = True,
 ) -> pd.DataFrame:
     """Benchmark registered enhancement methods across a dataset of images.
 
     Computes no-reference metrics (inside the body mask by default to exclude
     the black X-ray border), reference similarity (PSNR/SSIM vs original),
-    runtime in milliseconds, and Normal/Abnormal label.
+    runtime in milliseconds, and Normal/Abnormal label. Automatically uses
+    OpenCV OpenCL GPU acceleration when ``use_gpu=True`` and a GPU is available.
     """
     method_configs = _resolve_methods(methods)
+    accel = bool(use_gpu and gpu_available())
     rows: list[dict] = []
 
     for name, original in images.items():
@@ -58,13 +62,19 @@ def run_benchmark(
         mask = noreference.body_mask(original) if use_body_mask else None
 
         for method_name, kwargs in method_configs.items():
-            fn = METHODS[method_name]
             t0 = time.perf_counter()
-            enhanced = fn(original, **kwargs)
+            if accel:
+                enhanced = enhance_gpu(method_name, original, **kwargs)
+            else:
+                enhanced = METHODS[method_name](original, **kwargs)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-            noref_scores = noreference.evaluate(enhanced, mask=mask)
-            ref_scores = reference.evaluate(enhanced, original)
+            if accel:
+                noref_scores = evaluate_noref_gpu(enhanced, mask=mask)
+                ref_scores = evaluate_ref_gpu(enhanced, original)
+            else:
+                noref_scores = noreference.evaluate(enhanced, mask=mask)
+                ref_scores = reference.evaluate(enhanced, original)
 
             rows.append(
                 {
@@ -85,6 +95,7 @@ def run_degradation_benchmark(
     degradations: Sequence[str] | None = None,
     methods: Mapping[str, dict] | None = None,
     use_body_mask: bool = True,
+    use_gpu: bool = True,
 ) -> pd.DataFrame:
     """Evaluate restoration quality by degrading clean X-rays and measuring recovery.
 
@@ -93,6 +104,7 @@ def run_degradation_benchmark(
     """
     method_configs = _resolve_methods(methods)
     deg_list = list(config.DEGRADATIONS if degradations is None else degradations)
+    accel = bool(use_gpu and gpu_available())
     rows: list[dict] = []
 
     for name, original in images.items():
@@ -103,13 +115,19 @@ def run_degradation_benchmark(
             degraded = apply_degradation(original, deg_name)
 
             for method_name, kwargs in method_configs.items():
-                fn = METHODS[method_name]
                 t0 = time.perf_counter()
-                recovered = fn(degraded, **kwargs)
+                if accel:
+                    recovered = enhance_gpu(method_name, degraded, **kwargs)
+                else:
+                    recovered = METHODS[method_name](degraded, **kwargs)
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-                noref_scores = noreference.evaluate(recovered, mask=mask)
-                ref_scores = reference.evaluate(recovered, original)
+                if accel:
+                    noref_scores = evaluate_noref_gpu(recovered, mask=mask)
+                    ref_scores = evaluate_ref_gpu(recovered, original)
+                else:
+                    noref_scores = noreference.evaluate(recovered, mask=mask)
+                    ref_scores = reference.evaluate(recovered, original)
 
                 rows.append(
                     {

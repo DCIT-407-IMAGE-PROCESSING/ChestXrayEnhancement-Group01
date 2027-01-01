@@ -134,3 +134,60 @@ def test_visualizations_render_without_error(tmp_path):
         plt.close(fig)
     assert (tmp_path / "cmp.png").exists()
     assert (tmp_path / "bars.png").exists()
+
+
+def test_ui_bridge_dispatch_list_and_process():
+    from scripts.ui_bridge import dispatch
+
+    listed = dispatch({"cmd": "list_images"})
+    assert listed["ok"] is True
+    assert len(listed["images"]) >= 6
+
+    processed = dispatch(
+        {
+            "cmd": "process",
+            "image_id": "synth:0",
+            "degradation": "dark",
+            "method": "clahe",
+            "clip_limit": 2.0,
+            "tile_grid": 8,
+            "use_body_mask": True,
+        }
+    )
+    assert processed["ok"] is True
+    assert len(processed["original_hist"]) == 64
+    assert len(processed["enhanced_hist"]) == 64
+    assert "PSNR" in processed["reference_metrics"]
+    assert processed["enhanced_png"]
+
+
+def test_gpu_acceleration_matches_cpu_metrics():
+    from lib.gpu import enhance_gpu, gpu_info, ssim_gpu
+    from lib.metrics.reference import ssim as ssim_cpu
+
+    info = gpu_info()
+    assert "device" in info and "backend" in info
+
+    img = make_synthetic_xray(size=(128, 128), seed=7)
+    enh_gpu = enhance_gpu("clahe", img, clip_limit=2.0, tile_grid=(8, 8))
+    enh_cpu = METHODS["clahe"](img, clip_limit=2.0, tile_grid=(8, 8))
+    assert enh_gpu.shape == enh_cpu.shape
+    assert enh_gpu.dtype == np.uint8
+
+    assert ssim_gpu(enh_cpu, img) == pytest.approx(ssim_cpu(enh_cpu, img), abs=1e-3)
+
+
+def test_cpu_fallback_when_no_gpu_available(monkeypatch):
+    import lib.gpu as gpu_mod
+
+    monkeypatch.setattr(gpu_mod, "gpu_available", lambda: False)
+    info = gpu_mod.gpu_info()
+    assert info["available"] is False
+    assert info["device"] == "CPU"
+
+    dataset = make_synthetic_dataset(n=2, size=(128, 128), seed=9)
+    df = run_benchmark(dataset, use_body_mask=True, use_gpu=True)
+    assert len(df) == 2 * len(config.METHOD_CONFIGS)
+
+
+

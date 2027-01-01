@@ -12,6 +12,7 @@ from lib.benchmark import (
     summarize_benchmark,
 )
 from lib.data import get_dataset
+from lib.gpu import gpu_info
 from lib.synthetic import make_synthetic_dataset
 
 
@@ -39,6 +40,11 @@ def main() -> None:
         action="store_true",
         help="Compute no-reference metrics on full images including black borders.",
     )
+    parser.add_argument(
+        "--cpu",
+        action="store_true",
+        help="Force CPU execution instead of OpenCV OpenCL GPU acceleration.",
+    )
     args = parser.parse_args()
 
     if args.synthetic or not config.IMAGE_DIR.exists():
@@ -49,12 +55,17 @@ def main() -> None:
         source = str(config.IMAGE_DIR)
 
     use_body_mask = not args.no_body_mask
+    use_gpu = not args.cpu
+    dev_info = gpu_info() if use_gpu else {"device": "CPU (forced)", "backend": "CPU"}
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Loaded {len(images)} images from {source} (body_mask={use_body_mask})")
+    print(
+        f"Loaded {len(images)} images from {source} "
+        f"(body_mask={use_body_mask}, device={dev_info['device']} [{dev_info['backend']}])"
+    )
 
     # 1. Direct enhancement benchmark (overall + stratified by Normal / Abnormal)
-    direct_df = run_benchmark(images, use_body_mask=use_body_mask)
+    direct_df = run_benchmark(images, use_body_mask=use_body_mask, use_gpu=use_gpu)
     direct_summary = summarize_benchmark(direct_df, group_by=("method",))
     stratified_summary = summarize_benchmark(direct_df, group_by=("method", "label"))
 
@@ -69,7 +80,7 @@ def main() -> None:
     print(stratified_summary[["method", "label", "sharpness_mean", "noise_mean", "contrast_mean"]].to_string(index=False))
 
     # 2. Degradation-recovery benchmark (PSNR/SSIM vs clean original)
-    deg_df = run_degradation_benchmark(images, use_body_mask=use_body_mask)
+    deg_df = run_degradation_benchmark(images, use_body_mask=use_body_mask, use_gpu=use_gpu)
     deg_summary = summarize_benchmark(deg_df, group_by=("degradation", "method"))
 
     deg_df.to_csv(args.output_dir / "degradation_recovery_per_image.csv", index=False)

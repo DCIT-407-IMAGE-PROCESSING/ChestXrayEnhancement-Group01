@@ -23,7 +23,22 @@ Place the PNG dataset images in `data/images/` (see `data/README.md`). Both
 - `lib/synthetic.py` — deterministic synthetic chest X-ray phantoms for offline testing.
 - `lib/benchmark.py` — direct enhancement benchmark, Normal/Abnormal stratification, degradation-recovery benchmark, and constrained sharpness-vs-noise selection.
 - `lib/viz/` — side-by-side method comparisons, degradation recovery strips, benchmark bar charts, and body-masked histograms.
+- `ui-shell/` — native Rust (`eframe`/`egui`) desktop UI shell communicating with `scripts/ui_bridge.py` for live parameter tuning, difference heatmaps, overlaid histograms, and one-click benchmarking.
 - `chest_xray_enhancement.ipynb` — interactive end-to-end walkthrough notebook.
+
+## Running the Interactive Rust Desktop UI
+
+Requires Rust (`cargo`) and the Python environment above:
+
+```powershell
+cargo run --manifest-path ui-shell/Cargo.toml
+```
+
+Features:
+- Browse all 50 real Montgomery X-rays (Normal/Abnormal badges) + synthetic phantoms.
+- Switch between all 5 enhancement methods with live sliders (`gamma`, `clip_limit`, `tile_grid`, `unsharp_amount`) and built-in method explanations.
+- Simulate exposure degradations (`dark`, `washed_out`, `low_contrast`) and inspect recovery PSNR/SSIM, 3× difference heatmaps, and live overlaid intensity histograms.
+- Run the multi-method dataset benchmark directly from the **Dataset Benchmark** tab.
 
 ## Running Scripts
 

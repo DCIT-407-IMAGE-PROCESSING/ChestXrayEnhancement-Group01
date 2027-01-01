@@ -17,5 +17,5 @@ venv/
 .DS_Store
 Thumbs.db
 
-# Rust build artifacts
+# Rust build artifacts (keep ChestXrayExplorer.exe tracked for teammates without Rust)
 ui-shell/target/
