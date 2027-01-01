@@ -1,0 +1,21 @@
+# PNG images
+*.png
+*.PNG
+
+# Dataset
+data/images/
+Chest_Xray_Dataset.zip
+
+# Python caches & environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+
+# Rust build artifacts
+ui-shell/target/

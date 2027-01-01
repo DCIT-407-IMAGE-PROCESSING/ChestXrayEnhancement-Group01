@@ -1,28 +1,44 @@
+import pytest
 
 from lib.registry import (
     METHODS,
-    REF_METRICS,
     NOREF_METRICS,
+    REF_METRICS,
     register_method,
+    register_noref_metric,
     register_ref_metric,
-    register_noref_metric
 )
 
-# Register a sample enhancement method
-@register_method("gamma")
-def gamma_test(image):
-    return image
 
-# Register a sample reference metric
-@register_ref_metric("psnr")
-def psnr_test(original, enhanced):
-    return 30
+def test_registry_registers_and_rejects_duplicates():
+    method_name = "_test_dummy_method"
+    ref_name = "_test_dummy_ref"
+    noref_name = "_test_dummy_noref"
 
-# Register a sample no-reference metric
-@register_noref_metric("brisque")
-def brisque_test(image):
-    return 50
+    try:
+        @register_method(method_name)
+        def _dummy_method(image):
+            return image
 
-print("Methods:", list(METHODS.keys()))
-print("Reference metrics:", list(REF_METRICS.keys()))
-print("No-reference metrics:", list(NOREF_METRICS.keys()))
+        @register_ref_metric(ref_name)
+        def _dummy_ref(enhanced, reference):
+            return 30.0
+
+        @register_noref_metric(noref_name)
+        def _dummy_noref(image):
+            return 50.0
+
+        assert METHODS[method_name] is _dummy_method
+        assert REF_METRICS[ref_name] is _dummy_ref
+        assert NOREF_METRICS[noref_name] is _dummy_noref
+
+        with pytest.raises(ValueError):
+            register_method(method_name)(lambda image: image)
+        with pytest.raises(ValueError):
+            register_ref_metric(ref_name)(lambda enhanced, reference: 0.0)
+        with pytest.raises(ValueError):
+            register_noref_metric(noref_name)(lambda image: 0.0)
+    finally:
+        METHODS.pop(method_name, None)
+        REF_METRICS.pop(ref_name, None)
+        NOREF_METRICS.pop(noref_name, None)
