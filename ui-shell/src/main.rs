@@ -97,6 +97,8 @@ enum WorkerEvent {
         device: String,
         total_ms: f64,
         rows: Vec<BenchmarkRow>,
+        preview_name: String,
+        previews: Vec<(String, egui::ColorImage)>,
     },
     Error(String),
 }
@@ -147,6 +149,8 @@ struct XrayApp {
 
     bench_source: String,
     bench_rows: Vec<BenchmarkRow>,
+    bench_preview_name: String,
+    bench_previews: Vec<(String, egui::TextureHandle)>,
 }
 
 fn find_project_root() -> PathBuf {
@@ -311,12 +315,27 @@ fn spawn_python_worker(
                 let source = val["source"].as_str().unwrap_or("dataset").to_string();
                 let device = val["device"].as_str().unwrap_or("CPU").to_string();
                 let total_ms = val["total_ms"].as_f64().unwrap_or(0.0);
+                let preview_name = val["preview_name"].as_str().unwrap_or("").to_string();
+                let mut previews = Vec::new();
+                if let Some(arr) = val["previews"].as_array() {
+                    for item in arr {
+                        if let (Some(m), Some(b64)) =
+                            (item["method"].as_str(), item["png"].as_str())
+                        {
+                            if let Ok(img) = decode_png_b64(b64) {
+                                previews.push((m.to_string(), img));
+                            }
+                        }
+                    }
+                }
                 match serde_json::from_value::<Vec<BenchmarkRow>>(val["rows"].clone()) {
                     Ok(rows) => WorkerEvent::BenchmarkDone {
                         source,
                         device,
                         total_ms,
                         rows,
+                        preview_name,
+                        previews,
                     },
                     Err(e) => WorkerEvent::Error(format!("Bad benchmark rows: {e}")),
                 }
@@ -466,6 +485,8 @@ impl XrayApp {
             tex_diff: None,
             bench_source: String::new(),
             bench_rows: Vec::new(),
+            bench_preview_name: String::new(),
+            bench_previews: Vec::new(),
         }
     }
 
@@ -531,6 +552,8 @@ impl XrayApp {
                     device,
                     total_ms,
                     rows,
+                    preview_name,
+                    previews,
                 } => {
                     self.bench_in_flight = false;
                     self.last_error = None;
@@ -538,6 +561,15 @@ impl XrayApp {
                     self.device_label = device;
                     self.bench_total_ms = Some(total_ms);
                     self.bench_rows = rows;
+                    self.bench_preview_name = preview_name;
+                    let opts = egui::TextureOptions::LINEAR;
+                    self.bench_previews = previews
+                        .into_iter()
+                        .map(|(m, img)| {
+                            let tex = ctx.load_texture(format!("bench_preview_{m}"), img, opts);
+                            (m, tex)
+                        })
+                        .collect();
                 }
                 WorkerEvent::Error(msg) => {
                     self.in_flight = false;
@@ -1056,6 +1088,30 @@ impl XrayApp {
                         ui.end_row();
                     }
                 });
+
+            if !self.bench_previews.is_empty() {
+                ui.add_space(14.0);
+                ui.separator();
+                ui.heading(format!("All-Methods Visual Comparison ({})", self.bench_preview_name));
+                ui.add_space(6.0);
+
+                let count = self.bench_previews.len() as f32;
+                let side = ((ui.available_width() - 16.0 * count) / count).clamp(150.0, 260.0);
+                ui.horizontal(|ui| {
+                    for (method_name, tex) in &self.bench_previews {
+                        ui.vertical(|ui| {
+                            ui.strong(method_name);
+                            ui.image((tex.id(), egui::vec2(side, side)));
+                            if let Some(row) = self.bench_rows.iter().find(|r| &r.method == method_name) {
+                                ui.label(format!(
+                                    "sharp {:.0} | noise {:.2}\nSSIM {:.3} | {:.1} ms",
+                                    row.sharpness, row.noise, row.ssim, row.ms
+                                ));
+                            }
+                        });
+                    }
+                });
+            }
         });
     }
 }

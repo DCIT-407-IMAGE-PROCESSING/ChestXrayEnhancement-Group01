@@ -23,7 +23,7 @@ from lib import methods as _methods  # noqa: F401 - registers all methods
 from lib.benchmark import image_label, run_benchmark, summarize_benchmark
 from lib.data import load_image
 from lib.degrade import apply_degradation
-from lib.gpu import gpu_info
+from lib.gpu import enhance_gpu, gpu_info
 from lib.metrics import noreference, reference
 from lib.registry import METHODS
 from lib.synthetic import make_synthetic_dataset, make_synthetic_xray
@@ -197,12 +197,26 @@ def _handle_benchmark(req: dict[str, Any]) -> dict[str, Any]:
                 "ms": float(row["ms_mean"]),
             }
         )
+    # Render a 5-method side-by-side visual preview strip on the first benchmarked image
+    preview_name, preview_img = next(iter(images.items()))
+    previews = []
+    for method_name, kwargs in config.METHOD_CONFIGS.items():
+        out = (
+            enhance_gpu(method_name, preview_img, **kwargs)
+            if use_gpu
+            else METHODS[method_name](preview_img, **kwargs)
+        )
+        thumb = cv2.resize(out, (320, 320), interpolation=cv2.INTER_AREA)
+        previews.append({"method": method_name, "png": _encode_png_b64(thumb)})
+
     return {
         "ok": True,
         "source": source,
         "device": f"{info['device']} [{info['backend']}]",
         "total_ms": total_ms,
         "rows": rows,
+        "preview_name": preview_name,
+        "previews": previews,
     }
 
 
