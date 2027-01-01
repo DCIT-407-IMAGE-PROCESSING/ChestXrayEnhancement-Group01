@@ -1,3 +1,30 @@
+## Interactive Desktop UI (`ChestXrayExplorer.exe`)
+
+A lightweight native Windows desktop explorer (`ui-shell/`) is included so team
+members can visually compare enhancement methods, tune parameters live, and run
+the multi-method benchmark without writing code or installing Rust.
+
+![Chest X-Ray Enhancement Explorer](docs/ui_explorer.png)
+
+### Quick Start (Windows)
+
+1. Install the Python dependencies once:
+   ```powershell
+   pip install -r requirements.txt
+   ```
+2. Double-click **`ChestXrayExplorer.exe`** in the repository root (all 50
+   `512x512` Montgomery X-rays are embedded inside the executable, so no manual
+   dataset download is required).
+
+- **No Rust required** to run `ChestXrayExplorer.exe` (only needed if you edit
+  `ui-shell/src/main.rs` and rebuild via `cargo build --release --manifest-path ui-shell/Cargo.toml`).
+- **Automatic GPU / CPU support**: uses OpenCV OpenCL GPU acceleration when
+  available and automatically falls back to CPU on machines without a GPU.
+- **Tabs**: **Interactive Compare** (side-by-side Original vs. Enhanced,
+  exposure degradation simulator, 3× difference heatmap, live sliders, and
+  overlaid histogram) and **Dataset Benchmark** (all registered methods + visual
+  comparison strip).
+
 # Real-data parameter sweeps
 
 Run the gamma and CLAHE sweeps against the PNG images in `images-dataset`:

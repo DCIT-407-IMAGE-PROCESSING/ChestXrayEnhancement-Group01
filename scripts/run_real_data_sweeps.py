@@ -188,9 +188,12 @@ def run(data_dir: Path, output_dir: Path) -> dict[str, Any]:
 
 
 def main() -> None:
+    from lib import config
+
     project_dir = Path(__file__).resolve().parents[1]
+    default_data_dir = config.IMAGE_DIR if config.IMAGE_DIR.exists() else project_dir / "images-dataset"
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-dir", type=Path, default=project_dir / "images-dataset")
+    parser.add_argument("--data-dir", type=Path, default=default_data_dir)
     parser.add_argument("--output-dir", type=Path, default=project_dir / "results")
     args = parser.parse_args()
     run(args.data_dir, args.output_dir)

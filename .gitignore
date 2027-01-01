@@ -1,7 +1,21 @@
-# Local dataset images
+# PNG images & Dataset
+*.png
+*.PNG
+!docs/ui_explorer.png
 data/images/
+Chest_Xray_Dataset.zip
 
-# Python caches
+# Python caches & environments
 __pycache__/
 *.py[cod]
+*$py.class
 .pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+
+# Rust build artifacts (keep ChestXrayExplorer.exe tracked for teammates without Rust)
+ui-shell/target/
+ui-shell/assets/dataset_512.zip
